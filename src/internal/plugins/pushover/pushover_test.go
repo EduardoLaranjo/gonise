@@ -17,6 +17,7 @@ import (
 
 	"github.com/EduardoLaranjo/pover/src/internal/foundation/httpserver"
 	"github.com/EduardoLaranjo/pover/src/internal/notify"
+	"github.com/EduardoLaranjo/pover/src/internal/plugins/plugintest"
 	"github.com/EduardoLaranjo/pover/src/internal/plugins/pushover"
 )
 
@@ -86,6 +87,23 @@ func docoBody(t *testing.T, urls, title, body, typ string) string {
 	require.NoError(t, err)
 
 	return string(b)
+}
+
+func TestPushoverConformance(t *testing.T) {
+	plugintest.RunConformance(t, plugintest.Config{
+		NewPlugin: func(endpoint string) notify.Plugin {
+			return pushover.New(pushover.WithEndpoint(endpoint))
+		},
+		ValidURL: testURL,
+		Secrets:  []string{testUser, testToken},
+		InvalidURLs: map[string]string{
+			"missingUser":     "pover://" + testToken,
+			"passwordPresent": "pover://" + testUser + ":secret@" + testToken,
+			"shortUserKey":    "pover://short@" + testToken,
+			"shortAppToken":   "pover://" + testUser + "@short",
+			"invalidPriority": testURL + "?priority=emergency",
+		},
+	})
 }
 
 func TestPushoverNotify(t *testing.T) {
