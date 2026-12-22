@@ -41,22 +41,6 @@ pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=]
 
 - `POVER_LISTEN`: listen address, default `:8000`.
 
-## Doco-CD
-
-```yaml
-services:
-  doco-cd:
-    environment:
-      APPRISE_API_URL: http://pover:8000/notify
-      APPRISE_NOTIFY_URLS: pover://USER_KEY@APP_TOKEN
-  pover:
-    image: ghcr.io/eduardolaranjo/pover:<version>
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    restart: unless-stopped
-```
-
 ## Releasing
 
 Versions are calendar dates. Push a `vYYYY.MM.DD` tag, or `vYYYY.MM.DD.N` for another
