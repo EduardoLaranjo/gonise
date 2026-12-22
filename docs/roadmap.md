@@ -10,8 +10,6 @@ and Apprise differential coverage.
   `text/plain`, `text/markdown`, and `text/html` alongside JSON.
 - **`X-Apprise-*` headers & query parameters:** Support Apprise API header and query
   overrides (e.g. `X-Apprise-Log-Level`, format/type parameters).
-- **Concurrent multi-target fan-out:** Deliver to multiple target URLs concurrently
-  with bounded parallelism and deterministic result ordering.
 - **Retry with backoff:** Retry transient upstream failures (`5xx` and `429`) with
   context-aware exponential backoff and jitter.
 - **Attachments / `multipart/form-data`:** Accept file attachments and forward them

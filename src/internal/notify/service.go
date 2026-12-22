@@ -5,10 +5,16 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
-const logTimeFormat = "2006-01-02 15:04:05,000"
+const (
+	logTimeFormat = "2006-01-02 15:04:05,000"
+
+	// DefaultMaxConcurrency bounds concurrent target deliveries per request.
+	DefaultMaxConcurrency = 8
+)
 
 // NotifyInput holds the validated inputs for sending a stateless notification.
 type NotifyInput struct {
@@ -31,6 +37,7 @@ type Service struct {
 	registry      *Registry
 	logger        *slog.Logger
 	statelessURLs []string
+	concurrency   int
 }
 
 // ServiceOption configures optional Service behavior.
@@ -43,6 +50,16 @@ func WithStatelessURLs(urls []string) ServiceOption {
 	}
 }
 
+// WithConcurrency sets the maximum number of targets delivered concurrently.
+// Values <= 0 keep DefaultMaxConcurrency; 1 forces sequential delivery.
+func WithConcurrency(n int) ServiceOption {
+	return func(s *Service) {
+		if n > 0 {
+			s.concurrency = n
+		}
+	}
+}
+
 // NewService constructs a notification Service.
 func NewService(registry *Registry, logger *slog.Logger, opts ...ServiceOption) *Service {
 	if logger == nil {
@@ -50,8 +67,9 @@ func NewService(registry *Registry, logger *slog.Logger, opts ...ServiceOption) 
 	}
 
 	s := &Service{
-		registry: registry,
-		logger:   logger,
+		registry:    registry,
+		logger:      logger,
+		concurrency: DefaultMaxConcurrency,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -60,6 +78,11 @@ func NewService(registry *Registry, logger *slog.Logger, opts ...ServiceOption) 
 	}
 
 	return s
+}
+
+type deliveryOutcome struct {
+	timestamp string
+	err       error
 }
 
 // Notify validates input, parses all target URLs, and delivers the notification.
@@ -110,19 +133,52 @@ func (s *Service) Notify(ctx context.Context, input NotifyInput) (NotifyResult, 
 		Format: msgFormat,
 	}
 
+	outcomes := make([]deliveryOutcome, len(targets))
+
+	limit := min(s.concurrency, len(targets))
+	if limit <= 1 {
+		for i, pt := range targets {
+			outcomes[i] = deliveryOutcome{
+				timestamp: time.Now().UTC().Format(logTimeFormat),
+				err:       pt.Target.Send(ctx, msg),
+			}
+		}
+	} else {
+		jobs := make(chan int, len(targets))
+		for i := range targets {
+			jobs <- i
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		wg.Add(limit)
+		for range limit {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					outcomes[i] = deliveryOutcome{
+						timestamp: time.Now().UTC().Format(logTimeFormat),
+						err:       targets[i].Target.Send(ctx, msg),
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
 	result := NotifyResult{
 		Details: make([][]string, 0, len(targets)),
 	}
 
-	for _, pt := range targets {
-		now := time.Now().UTC().Format(logTimeFormat)
-		if err := pt.Target.Send(ctx, msg); err != nil {
+	for i, pt := range targets {
+		out := outcomes[i]
+		if out.err != nil {
 			result.Failed++
 			// Errors never carry the URL, which holds credentials.
-			s.logger.Error("delivery failed", "target", pt.Index, "service", pt.ServiceName, "error", err)
+			s.logger.Error("delivery failed", "target", pt.Index, "service", pt.ServiceName, "error", out.err)
 			result.Details = append(result.Details, []string{
 				"ERROR",
-				now,
+				out.timestamp,
 				fmt.Sprintf("Failed to send to %s (url %d)", pt.ServiceName, pt.Index),
 			})
 			continue
@@ -131,7 +187,7 @@ func (s *Service) Notify(ctx context.Context, input NotifyInput) (NotifyResult, 
 		result.Delivered++
 		result.Details = append(result.Details, []string{
 			"INFO",
-			now,
+			out.timestamp,
 			fmt.Sprintf("Sent to %s", pt.ServiceName),
 		})
 	}

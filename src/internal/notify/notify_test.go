@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -111,13 +115,16 @@ func TestNewRegistry(t *testing.T) {
 func TestSendNotificationHandler(t *testing.T) {
 	t.Run("happyPath", func(t *testing.T) {
 		t.Run("acceptsStringURLs", func(t *testing.T) {
+			var mu sync.Mutex
 			var received []notify.Message
 			plugin := &stubPlugin{
 				name:    "Stub",
 				schemes: []string{"stub"},
 				parseFn: func(_ *url.URL) (notify.Target, error) {
 					return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+						mu.Lock()
 						received = append(received, msg)
+						mu.Unlock()
 						return nil
 					}}, nil
 				},
@@ -142,13 +149,13 @@ func TestSendNotificationHandler(t *testing.T) {
 		})
 
 		t.Run("acceptsArrayURLs", func(t *testing.T) {
-			var count int
+			var count atomic.Int32
 			plugin := &stubPlugin{
 				name:    "Stub",
 				schemes: []string{"stub"},
 				parseFn: func(_ *url.URL) (notify.Target, error) {
 					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error {
-						count++
+						count.Add(1)
 						return nil
 					}}, nil
 				},
@@ -161,7 +168,7 @@ func TestSendNotificationHandler(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			require.Equal(t, http.StatusOK, rec.Code)
-			assert.Equal(t, 2, count)
+			assert.Equal(t, int32(2), count.Load())
 		})
 
 		t.Run("statelessURLsFallback", func(t *testing.T) {
@@ -264,6 +271,161 @@ func TestSendNotificationHandler(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			assert.Equal(t, http.StatusNotFound, rec.Code)
+		})
+	})
+}
+
+func TestServiceConcurrentFanout(t *testing.T) {
+	t.Run("happyPath", func(t *testing.T) {
+		t.Run("boundedParallelismWithDeterministicOrdering", func(t *testing.T) {
+			const (
+				totalTargets = 9
+				maxWorkers   = 3
+			)
+
+			var active atomic.Int32
+			var peak atomic.Int32
+
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(u *url.URL) (notify.Target, error) {
+					idx, err := strconv.Atoi(u.Host)
+					if err != nil {
+						return nil, err
+					}
+					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error {
+						cur := active.Add(1)
+						for {
+							prev := peak.Load()
+							if cur <= prev || peak.CompareAndSwap(prev, cur) {
+								break
+							}
+						}
+						// Earlier targets sleep longer so completion order is reversed.
+						time.Sleep(time.Duration(totalTargets-idx) * 5 * time.Millisecond)
+						active.Add(-1)
+						return nil
+					}}, nil
+				},
+			}
+
+			reg, err := notify.NewRegistry(plugin)
+			require.NoError(t, err)
+
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			svc := notify.NewService(reg, logger, notify.WithConcurrency(maxWorkers))
+
+			urls := make([]string, 0, totalTargets)
+			for i := range totalTargets {
+				urls = append(urls, "stub://"+strconv.Itoa(i))
+			}
+
+			res, err := svc.Notify(t.Context(), notify.NotifyInput{
+				URLs: urls,
+				Body: "fanout test",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, totalTargets, res.Delivered)
+			assert.Equal(t, 0, res.Failed)
+			assert.Len(t, res.Details, totalTargets)
+			assert.Greater(t, peak.Load(), int32(1), "expected concurrent delivery")
+			assert.LessOrEqual(t, peak.Load(), int32(maxWorkers), "exceeded concurrency bound")
+		})
+
+		t.Run("sequentialWhenConcurrencyOne", func(t *testing.T) {
+			var active atomic.Int32
+			var peak atomic.Int32
+
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error {
+						cur := active.Add(1)
+						for {
+							prev := peak.Load()
+							if cur <= prev || peak.CompareAndSwap(prev, cur) {
+								break
+							}
+						}
+						time.Sleep(5 * time.Millisecond)
+						active.Add(-1)
+						return nil
+					}}, nil
+				},
+			}
+
+			reg, err := notify.NewRegistry(plugin)
+			require.NoError(t, err)
+
+			svc := notify.NewService(reg, slog.New(slog.NewTextHandler(io.Discard, nil)), notify.WithConcurrency(1))
+			res, err := svc.Notify(t.Context(), notify.NotifyInput{
+				URLs: []string{"stub://a", "stub://b", "stub://c"},
+				Body: "sequential test",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 3, res.Delivered)
+			assert.Equal(t, int32(1), peak.Load())
+		})
+	})
+
+	t.Run("unhappyPath", func(t *testing.T) {
+		t.Run("partialFailurePreservesDeterministicOrder", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(u *url.URL) (notify.Target, error) {
+					host := u.Host
+					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error {
+						if host == "fail1" {
+							time.Sleep(15 * time.Millisecond)
+							return errors.New("upstream error")
+						}
+						if host == "fail3" {
+							time.Sleep(2 * time.Millisecond)
+							return errors.New("upstream error")
+						}
+						time.Sleep(8 * time.Millisecond)
+						return nil
+					}}, nil
+				},
+			}
+
+			reg, err := notify.NewRegistry(plugin)
+			require.NoError(t, err)
+
+			svc := notify.NewService(reg, slog.New(slog.NewTextHandler(io.Discard, nil)), notify.WithConcurrency(4))
+			res, err := svc.Notify(t.Context(), notify.NotifyInput{
+				URLs: []string{
+					"stub://" + secret + "@ok0",
+					"stub://" + secret + "@fail1",
+					"stub://" + secret + "@ok2",
+					"stub://" + secret + "@fail3",
+				},
+				Body: "partial failure",
+			})
+			require.ErrorIs(t, err, notify.ErrDeliveryFailed)
+			assert.Equal(t, 2, res.Delivered)
+			assert.Equal(t, 2, res.Failed)
+			require.Len(t, res.Details, 4)
+
+			assert.Equal(t, "INFO", res.Details[0][0])
+			assert.Equal(t, "Sent to Stub", res.Details[0][2])
+			assert.Equal(t, "ERROR", res.Details[1][0])
+			assert.Equal(t, "Failed to send to Stub (url 1)", res.Details[1][2])
+			assert.Equal(t, "INFO", res.Details[2][0])
+			assert.Equal(t, "Sent to Stub", res.Details[2][2])
+			assert.Equal(t, "ERROR", res.Details[3][0])
+			assert.Equal(t, "Failed to send to Stub (url 3)", res.Details[3][2])
+
+			for _, entry := range res.Details {
+				for _, field := range entry {
+					assert.NotContains(t, field, secret)
+				}
+			}
 		})
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -31,13 +32,16 @@ var testURL = "pover://" + testUser + "@" + testToken
 func fakePushover(t *testing.T, status int, reply string) (*httptest.Server, *[]url.Values) {
 	t.Helper()
 
+	var mu sync.Mutex
 	var got []url.Values
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
 		require.NoError(t, r.ParseForm())
+		mu.Lock()
 		got = append(got, r.PostForm)
+		mu.Unlock()
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, reply)
 	}))
@@ -141,20 +145,29 @@ func TestPushoverNotify(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Len(t, *got, 2)
 
-			form := (*got)[0]
-			assert.Equal(t, "phone,laptop", form.Get("device"))
-			assert.Equal(t, "1", form.Get("priority"))
-			assert.Equal(t, "siren", form.Get("sound"))
-			assert.Equal(t, "https://example.com", form.Get("url"))
-			assert.Equal(t, "Open", form.Get("url_title"))
-			assert.Equal(t, 250, utf8.RuneCountInString(form.Get("title")))
-			assert.True(t, strings.HasSuffix(form.Get("title"), "…"))
-			assert.Equal(t, 1024, utf8.RuneCountInString(form.Get("message")))
-			assert.True(t, strings.HasSuffix(form.Get("message"), "…"))
+			var withOptions, plain url.Values
+			for _, f := range *got {
+				if f.Has("device") {
+					withOptions = f
+				} else {
+					plain = f
+				}
+			}
+			require.NotNil(t, withOptions)
+			require.NotNil(t, plain)
 
-			second := (*got)[1]
-			assert.False(t, second.Has("device"))
-			assert.False(t, second.Has("priority"))
+			assert.Equal(t, "phone,laptop", withOptions.Get("device"))
+			assert.Equal(t, "1", withOptions.Get("priority"))
+			assert.Equal(t, "siren", withOptions.Get("sound"))
+			assert.Equal(t, "https://example.com", withOptions.Get("url"))
+			assert.Equal(t, "Open", withOptions.Get("url_title"))
+			assert.Equal(t, 250, utf8.RuneCountInString(withOptions.Get("title")))
+			assert.True(t, strings.HasSuffix(withOptions.Get("title"), "…"))
+			assert.Equal(t, 1024, utf8.RuneCountInString(withOptions.Get("message")))
+			assert.True(t, strings.HasSuffix(withOptions.Get("message"), "…"))
+
+			assert.False(t, plain.Has("device"))
+			assert.False(t, plain.Has("priority"))
 		})
 
 		t.Run("priorityValues", func(t *testing.T) {

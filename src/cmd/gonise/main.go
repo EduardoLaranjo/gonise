@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -74,6 +75,13 @@ func Run(ctx context.Context, slogger *slog.Logger) error {
 	var opts []notify.ServiceOption
 	if statelessURLs := strings.TrimSpace(os.Getenv("APPRISE_STATELESS_URLS")); statelessURLs != "" {
 		opts = append(opts, notify.WithStatelessURLs([]string{statelessURLs}))
+	}
+	if rawConcurrency := strings.TrimSpace(os.Getenv("GONISE_CONCURRENCY")); rawConcurrency != "" {
+		n, err := strconv.Atoi(rawConcurrency)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("invalid GONISE_CONCURRENCY %q: must be a positive integer", rawConcurrency)
+		}
+		opts = append(opts, notify.WithConcurrency(n))
 	}
 
 	notifyService := notify.NewService(registry, slogger, opts...)

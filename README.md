@@ -48,6 +48,7 @@ pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=]
 - `PORT`: listen port, default `8000`.
 - `GONISE_LISTEN`: full listen address (overrides `PORT`), e.g. `:8000`.
 - `APPRISE_STATELESS_URLS`: default notify URLs used when `urls` is omitted from `POST /notify`.
+- `GONISE_CONCURRENCY`: max concurrent target deliveries per request, default `8` (`1` for sequential).
 - `LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`.
 - `LOG_FORMAT`: `json` (default) or `text`.
 
