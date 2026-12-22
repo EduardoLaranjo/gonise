@@ -21,12 +21,12 @@ services:
       retries: 15
       start_period: 1s
 
-  pover:
+  gonise:
     build: .
     environment:
       SSL_CERT_FILE: /certs/ca.crt
     ports:
-      - "${POVER_PORT:-8000}:8000"
+      - "${GONISE_PORT:-8000}:8000"
     volumes:
       - certs:/certs:ro
     depends_on:

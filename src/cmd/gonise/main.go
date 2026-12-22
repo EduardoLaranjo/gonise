@@ -13,10 +13,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/httpserver"
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/logger"
-	"github.com/EduardoLaranjo/pover/src/internal/notify"
-	"github.com/EduardoLaranjo/pover/src/internal/plugins"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/logger"
+	"github.com/EduardoLaranjo/gonise/src/internal/notify"
+	"github.com/EduardoLaranjo/gonise/src/internal/plugins"
 )
 
 const (

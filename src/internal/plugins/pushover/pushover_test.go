@@ -15,10 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/httpserver"
-	"github.com/EduardoLaranjo/pover/src/internal/notify"
-	"github.com/EduardoLaranjo/pover/src/internal/plugins/plugintest"
-	"github.com/EduardoLaranjo/pover/src/internal/plugins/pushover"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
+	"github.com/EduardoLaranjo/gonise/src/internal/notify"
+	"github.com/EduardoLaranjo/gonise/src/internal/plugins/plugintest"
+	"github.com/EduardoLaranjo/gonise/src/internal/plugins/pushover"
 )
 
 const (
@@ -56,7 +56,7 @@ func newTestRouter(t *testing.T, opts ...pushover.Option) http.Handler {
 	svc := notify.NewService(reg, logger)
 
 	router := chi.NewMux()
-	api := httpserver.NewAPI(router, "pover-test", "test")
+	api := httpserver.NewAPI(router, "gonise-test", "test")
 	httpserver.RegisterStatus(api, httpserver.StatusOptions{StatelessEnabled: true})
 	notify.RegisterHandlers(api, svc, logger)
 

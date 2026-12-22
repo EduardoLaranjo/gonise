@@ -58,8 +58,8 @@ func generateEphemeralCerts(hosts []string) (generatedCerts, error) {
 	caTemplate := &x509.Certificate{
 		SerialNumber: caSerial,
 		Subject: pkix.Name{
-			CommonName:   "pover-mock-upstream-ca",
-			Organization: []string{"pover-test"},
+			CommonName:   "gonise-mock-upstream-ca",
+			Organization: []string{"gonise-test"},
 		},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
@@ -99,7 +99,7 @@ func generateEphemeralCerts(hosts []string) (generatedCerts, error) {
 		SerialNumber: leafSerial,
 		Subject: pkix.Name{
 			CommonName:   commonName,
-			Organization: []string{"pover-test"},
+			Organization: []string{"gonise-test"},
 		},
 		NotBefore:   now.Add(-time.Hour),
 		NotAfter:    now.Add(24 * time.Hour),

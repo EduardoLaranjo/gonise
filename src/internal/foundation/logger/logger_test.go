@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/logger"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/logger"
 )
 
 func TestLoggerNew(t *testing.T) {

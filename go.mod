@@ -1,4 +1,4 @@
-module github.com/EduardoLaranjo/pover
+module github.com/EduardoLaranjo/gonise
 
 go 1.27
 

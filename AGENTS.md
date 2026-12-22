@@ -4,9 +4,9 @@ Guidance for AI coding agents working in this repository.
 
 ## Purpose
 
-pover replaces the Apprise API sidecar that runs beside Doco-CD on every Docker host
+gonise replaces the Apprise API sidecar that runs beside Doco-CD on every Docker host
 of the owner's homelab. Apprise's image uses about 134 MiB per host even with one
-worker; pover should do the same job in a few MiB.
+worker; gonise should do the same job in a few MiB.
 
 ## Requirements (set by the owner)
 
@@ -32,7 +32,7 @@ The codebase follows an Ardan Labs-style layout with **Huma v2** and **Chi v5**:
 
 ```text
 src/
-├── cmd/pover/                        # Binary entrypoint, wiring, Compose differential tests
+├── cmd/gonise/                       # Binary entrypoint, wiring, Compose differential tests
 └── internal/
     ├── foundation/
     │   ├── httpserver/               # Huma API, Apprise APIError, graceful server, GET /status, Healthcheck
@@ -74,7 +74,7 @@ test/
     no spaces or underscores).
   - Always use `t.Context()` in tests instead of `context.Background()`.
   - Use `github.com/stretchr/testify` (`assert` / `require`) and `net/http/httptest`.
-  - Integration tests in `src/cmd/pover/main_test.go` target the running Docker Compose
+  - Integration tests in `src/cmd/gonise/main_test.go` target the running Docker Compose
     stack directly instead of calling `Run()`.
 
 ## Adding a Service
@@ -86,7 +86,7 @@ test/
 3. Register the plugin in `src/internal/plugins/plugins.go`.
 4. Run `plugintest.RunConformance` alongside service-specific wire-contract tests
    using `httptest`.
-5. Add Apprise differential coverage in `src/cmd/pover/main_test.go` (and extend
+5. Add Apprise differential coverage in `src/cmd/gonise/main_test.go` (and extend
    `MOCK_HOSTS` / Compose services as needed).
 6. Document the URL format in `README.md`.
 

@@ -10,12 +10,12 @@ test-integration:
     set -euo pipefail
     trap 'docker compose down -v' EXIT
     docker compose up --build -d
-    go test -tags=integration -count=1 -v -race ./src/cmd/pover
+    go test -tags=integration -count=1 -v -race ./src/cmd/gonise
 
 # Run all unit and integration tests.
 test: test-unit test-integration
 
-# Start the local Docker Compose stack (pover, apprise, mock-upstream).
+# Start the local Docker Compose stack (gonise, apprise, mock-upstream).
 up:
     docker compose up --build -d
 

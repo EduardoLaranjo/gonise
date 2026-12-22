@@ -1,6 +1,6 @@
 # Roadmap
 
-Tracked follow-ups for `pover`. Each item should be implemented in its own focused,
+Tracked follow-ups for `gonise`. Each item should be implemented in its own focused,
 isolated pull request with unit tests, plugin conformance tests (where applicable),
 and Apprise differential coverage.
 
