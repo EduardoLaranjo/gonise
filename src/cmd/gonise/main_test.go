@@ -187,6 +187,38 @@ func (e *testEnv) postJSON(t *testing.T, endpoint string, payload any) (int, str
 	return resp.StatusCode, string(respBody)
 }
 
+func (e *testEnv) sendWithHeadersAndCapture(t *testing.T, endpoint string, payload any, headers map[string]string) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+
+	var bodyBytes []byte
+	if payload != nil {
+		var err error
+		bodyBytes, err = json.Marshal(payload)
+		require.NoError(t, err)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	require.NoError(t, err)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody), e.getRequests(t)
+}
+
 func (e *testEnv) sendAndCapture(t *testing.T, endpoint string, payload any) (int, string, []recordedRequest) {
 	t.Helper()
 
@@ -408,6 +440,33 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				assert.Equal(t, aByCred[key].Form.Get("title"), pByCred[key].Form.Get("title"))
 				assert.Equal(t, aByCred[key].Form.Get("message"), pByCred[key].Form.Get("message"))
 			}
+		})
+
+		t.Run("appriseHeadersAndQueryParameters", func(t *testing.T) {
+			payload := map[string]string{
+				"urls": url1,
+				"body": "header and query delivery",
+			}
+			headers := map[string]string{
+				"X-Apprise-Title":     "Header Title",
+				"X-Apprise-Type":      "success",
+				"X-Apprise-Log-Level": "debug",
+			}
+
+			goniseStatus, goniseBody, goniseReqs := env.sendWithHeadersAndCapture(t, env.goniseURL+"/notify?title=QueryTitle", payload, headers)
+			appriseStatus, _, appriseReqs := env.sendWithHeadersAndCapture(t, env.appriseURL+"/notify?title=QueryTitle", payload, headers)
+
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			assertNoSecrets(t, goniseBody)
+			require.Len(t, goniseReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			assert.Equal(t, appriseReqs[0].Form.Get("token"), goniseReqs[0].Form.Get("token"))
+			assert.Equal(t, appriseReqs[0].Form.Get("user"), goniseReqs[0].Form.Get("user"))
+			assert.Equal(t, appriseReqs[0].Form.Get("title"), goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, "Header Title", goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, appriseReqs[0].Form.Get("message"), goniseReqs[0].Form.Get("message"))
 		})
 	})
 

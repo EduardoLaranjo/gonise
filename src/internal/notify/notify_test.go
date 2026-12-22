@@ -184,6 +184,116 @@ func TestSendNotificationHandler(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "fallback", gotHost)
 		})
+
+		t.Run("appriseHeadersAndQueryParametersWithPrecedence", func(t *testing.T) {
+			var got notify.Message
+			var gotHost string
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(u *url.URL) (notify.Target, error) {
+					gotHost = u.Host
+					return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+						got = msg
+						return nil
+					}}, nil
+				},
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			// Payload title wins over header/query; header type & format win over query; query urls & body fill omitted body fields.
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+				"/notify?urls=stub://fromquery&title=QueryTitle&body=QueryBody&type=warning&format=html",
+				strings.NewReader(`{"title":"BodyTitle"}`),
+			)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Apprise-Title", "HeaderTitle")
+			req.Header.Set("X-Apprise-Type", "success")
+			req.Header.Set("X-Apprise-Format", "markdown")
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "fromquery", gotHost)
+			assert.Equal(t, "BodyTitle", got.Title)
+			assert.Equal(t, "QueryBody", got.Body)
+			assert.Equal(t, notify.TypeSuccess, got.Type)
+			assert.Equal(t, notify.FormatMarkdown, got.Format)
+		})
+
+		t.Run("queryOnlyWithoutBody", func(t *testing.T) {
+			var got notify.Message
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+						got = msg
+						return nil
+					}}, nil
+				},
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify?urls=stub://q&title=Hi&body=FromQuery&type=warning&format=text", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "Hi", got.Title)
+			assert.Equal(t, "FromQuery", got.Body)
+			assert.Equal(t, notify.TypeWarning, got.Type)
+			assert.Equal(t, notify.FormatText, got.Format)
+		})
+
+		t.Run("logLevelFilteringWithoutCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error { return nil }}, nil
+				},
+			}
+
+			router := newTestRouter(t, nil, plugin)
+
+			cases := []struct {
+				name       string
+				level      string
+				wantLevels []string
+			}{
+				{name: "debug", level: "debug", wantLevels: []string{"DEBUG", "INFO"}},
+				{name: "trace", level: "trace", wantLevels: []string{"DEBUG", "INFO"}},
+				{name: "info", level: "info", wantLevels: []string{"INFO"}},
+				{name: "warning", level: "warning", wantLevels: nil},
+				{name: "error", level: "error", wantLevels: nil},
+				{name: "critical", level: "critical", wantLevels: nil},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(`{"urls":"stub://`+secret+`@host","body":"Hello"}`))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("X-Apprise-Log-Level", tc.level)
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+
+					require.Equal(t, http.StatusOK, rec.Code)
+					assert.NotContains(t, rec.Body.String(), secret)
+
+					var resp notify.LogResponseBody
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+					var gotLevels []string
+					for _, entry := range resp.Details {
+						require.NotEmpty(t, entry)
+						gotLevels = append(gotLevels, entry[0])
+					}
+					assert.Equal(t, tc.wantLevels, gotLevels)
+				})
+			}
+		})
 	})
 
 	t.Run("unhappyPath", func(t *testing.T) {
@@ -264,6 +374,44 @@ func TestSendNotificationHandler(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			assert.Equal(t, http.StatusNotFound, rec.Code)
+		})
+
+		t.Run("invalidLogLevelHeaderReturns400", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(`{"urls":"stub://`+secret+`@host","body":"hello"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Apprise-Log-Level", "verbose")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.NotContains(t, rec.Body.String(), secret)
+		})
+
+		t.Run("invalidQueryURLNeverLeaksCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return nil, errors.New("bad target")
+				},
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify?urls=stub://"+secret+"@host&body=hello", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.NotContains(t, rec.Body.String(), secret)
 		})
 	})
 }

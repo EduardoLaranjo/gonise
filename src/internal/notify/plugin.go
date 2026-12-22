@@ -25,6 +25,16 @@ const (
 	FormatHTML     = "html"
 )
 
+// Response log levels matching Apprise's X-Apprise-Log-Level values.
+const (
+	LogLevelTrace    = "trace"
+	LogLevelDebug    = "debug"
+	LogLevelInfo     = "info"
+	LogLevelWarning  = "warning"
+	LogLevelError    = "error"
+	LogLevelCritical = "critical"
+)
+
 // ErrDeliveryFailed indicates that one or more targets failed to deliver.
 var ErrDeliveryFailed = errors.New("one or more notifications could not be sent")
 

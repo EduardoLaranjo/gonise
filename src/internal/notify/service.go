@@ -10,13 +10,23 @@ import (
 
 const logTimeFormat = "2006-01-02 15:04:05,000"
 
+const (
+	severityTrace = iota
+	severityDebug
+	severityInfo
+	severityWarning
+	severityError
+	severityCritical
+)
+
 // NotifyInput holds the validated inputs for sending a stateless notification.
 type NotifyInput struct {
-	URLs   []string
-	Title  string
-	Body   string
-	Type   string
-	Format string
+	URLs     []string
+	Title    string
+	Body     string
+	Type     string
+	Format   string
+	LogLevel string
 }
 
 // NotifyResult reports delivery outcomes and safe log entries.
@@ -93,6 +103,27 @@ func (s *Service) Notify(ctx context.Context, input NotifyInput) (NotifyResult, 
 		}
 	}
 
+	var minSeverity int
+	switch strings.ToLower(strings.TrimSpace(input.LogLevel)) {
+	case "", LogLevelInfo:
+		minSeverity = severityInfo
+	case LogLevelTrace:
+		minSeverity = severityTrace
+	case LogLevelDebug:
+		minSeverity = severityDebug
+	case LogLevelWarning, "warn":
+		minSeverity = severityWarning
+	case LogLevelError:
+		minSeverity = severityError
+	case LogLevelCritical:
+		minSeverity = severityCritical
+	default:
+		return NotifyResult{}, &ValidationError{
+			Message: "log level must be trace, debug, info, warning, error, or critical",
+			Fields:  []FieldError{{Field: "header.X-Apprise-Log-Level", Message: "log level must be trace, debug, info, warning, error, or critical", Value: input.LogLevel}},
+		}
+	}
+
 	urls := input.URLs
 	if len(urls) == 0 && len(s.statelessURLs) > 0 {
 		urls = s.statelessURLs
@@ -116,24 +147,36 @@ func (s *Service) Notify(ctx context.Context, input NotifyInput) (NotifyResult, 
 
 	for _, pt := range targets {
 		now := time.Now().UTC().Format(logTimeFormat)
+		if minSeverity <= severityDebug {
+			result.Details = append(result.Details, []string{
+				"DEBUG",
+				now,
+				fmt.Sprintf("Dispatching to %s (url %d)", pt.ServiceName, pt.Index),
+			})
+		}
+
 		if err := pt.Target.Send(ctx, msg); err != nil {
 			result.Failed++
 			// Errors never carry the URL, which holds credentials.
 			s.logger.Error("delivery failed", "target", pt.Index, "service", pt.ServiceName, "error", err)
-			result.Details = append(result.Details, []string{
-				"ERROR",
-				now,
-				fmt.Sprintf("Failed to send to %s (url %d)", pt.ServiceName, pt.Index),
-			})
+			if minSeverity <= severityError {
+				result.Details = append(result.Details, []string{
+					"ERROR",
+					now,
+					fmt.Sprintf("Failed to send to %s (url %d)", pt.ServiceName, pt.Index),
+				})
+			}
 			continue
 		}
 
 		result.Delivered++
-		result.Details = append(result.Details, []string{
-			"INFO",
-			now,
-			fmt.Sprintf("Sent to %s", pt.ServiceName),
-		})
+		if minSeverity <= severityInfo {
+			result.Details = append(result.Details, []string{
+				"INFO",
+				now,
+				fmt.Sprintf("Sent to %s", pt.ServiceName),
+			})
+		}
 	}
 
 	if result.Failed > 0 {

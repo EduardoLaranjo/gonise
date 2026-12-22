@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -59,9 +60,22 @@ func (URLList) Schema(_ huma.Registry) *huma.Schema {
 	}
 }
 
-// SendNotificationRequest represents the HTTP input for POST /notify.
+// SendNotificationRequest represents the HTTP input for POST /notify, including
+// Apprise X-Apprise-* headers and query parameter fallbacks.
+// Precedence matches Apprise API: payload body > X-Apprise-* header > query parameter.
 type SendNotificationRequest struct {
-	Body SendNotificationBody
+	HeaderTitle    string `header:"X-Apprise-Title" doc:"Optional message title"`
+	HeaderType     string `header:"X-Apprise-Type" doc:"Notification type (info, success, warning, failure)"`
+	HeaderFormat   string `header:"X-Apprise-Format" doc:"Message format (text, markdown, html)"`
+	HeaderLogLevel string `header:"X-Apprise-Log-Level" doc:"Response log verbosity (trace, debug, info, warning, error, critical)"`
+
+	QueryURLs   []string `query:"urls" doc:"One or more Apprise notification URLs"`
+	QueryTitle  string   `query:"title" doc:"Optional message title"`
+	QueryBody   string   `query:"body" doc:"Message body to send"`
+	QueryType   string   `query:"type" doc:"Notification type (info, success, warning, failure)"`
+	QueryFormat string   `query:"format" doc:"Message format (text, markdown, html)"`
+
+	Body *SendNotificationBody
 }
 
 // SendNotificationBody represents the JSON payload for stateless POST /notify.
@@ -93,7 +107,7 @@ func RegisterHandlers(api huma.API, svc Notifier, logger *slog.Logger) {
 		Method:      http.MethodPost,
 		Path:        "/notify",
 		Summary:     "Send stateless notification",
-		Description: "Sends one or more notifications to the URLs supplied in the payload or APPRISE_STATELESS_URLS.",
+		Description: "Sends one or more notifications to the URLs supplied in the payload, query parameters, or APPRISE_STATELESS_URLS.",
 		Tags:        []string{"Stateless"},
 	}, SendNotification(svc, logger))
 }
@@ -105,12 +119,28 @@ func SendNotification(svc Notifier, logger *slog.Logger) func(context.Context, *
 	}
 
 	return func(ctx context.Context, req *SendNotificationRequest) (*SendNotificationResponse, error) {
+		var body SendNotificationBody
+		if req.Body != nil {
+			body = *req.Body
+		}
+
+		urls := []string(body.URLs)
+		if len(urls) == 0 {
+			urls = req.QueryURLs
+		}
+
+		title := firstNonEmpty(body.Title, req.HeaderTitle, req.QueryTitle)
+		msgBody := firstNonEmpty(body.Body, req.QueryBody)
+		msgType := firstNonEmpty(body.Type, req.HeaderType, req.QueryType)
+		msgFormat := firstNonEmpty(body.Format, req.HeaderFormat, req.QueryFormat)
+
 		res, err := svc.Notify(ctx, NotifyInput{
-			URLs:   []string(req.Body.URLs),
-			Title:  req.Body.Title,
-			Body:   req.Body.Body,
-			Type:   req.Body.Type,
-			Format: req.Body.Format,
+			URLs:     urls,
+			Title:    title,
+			Body:     msgBody,
+			Type:     msgType,
+			Format:   msgFormat,
+			LogLevel: req.HeaderLogLevel,
 		})
 
 		var valErr *ValidationError
@@ -118,7 +148,9 @@ func SendNotification(svc Notifier, logger *slog.Logger) func(context.Context, *
 			details := make([]error, 0, len(valErr.Fields))
 			for _, f := range valErr.Fields {
 				location := "body"
-				if f.Field != "" {
+				if strings.Contains(f.Field, ".") {
+					location = f.Field
+				} else if f.Field != "" {
 					location = "body." + f.Field
 				}
 				details = append(details, &huma.ErrorDetail{
@@ -146,4 +178,13 @@ func SendNotification(svc Notifier, logger *slog.Logger) func(context.Context, *
 			},
 		}, nil
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

@@ -28,6 +28,13 @@ Send a JSON body:
 - `type`: `info` (default), `success`, `warning`, or `failure`.
 - `format`: optional; `text`, `markdown`, or `html`.
 
+Fields can also be provided via `X-Apprise-*` headers (`X-Apprise-Title`,
+`X-Apprise-Type`, `X-Apprise-Format`, `X-Apprise-Log-Level`) or query parameters
+(`urls`, `title`, `body`, `type`, `format`) with Apprise precedence:
+payload body > `X-Apprise-*` header > query parameter. `X-Apprise-Log-Level`
+controls response `details` verbosity (`trace`, `debug`, `info`, `warning`,
+`error`, `critical`).
+
 Responses are JSON. `200` means every URL was delivered, `400` a bad request,
 `424` that at least one delivery failed. Error responses include an `error` field
 and name URLs strictly by position (`url 0`), never by content, because URLs carry
