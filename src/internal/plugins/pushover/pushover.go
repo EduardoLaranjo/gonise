@@ -1,6 +1,7 @@
-package main
+package pushover
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,40 +13,83 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/EduardoLaranjo/pover/src/internal/notify"
 )
 
 const (
-	pushoverAPI = "https://api.pushover.net/1/messages.json"
+	// DefaultEndpoint is Pushover's messages API endpoint.
+	DefaultEndpoint = "https://api.pushover.net/1/messages.json"
 
 	// Pushover's limits; longer text is cut rather than rejected.
-	pushoverTitleMax   = 250
-	pushoverMessageMax = 1024
+	titleMax   = 250
+	messageMax = 1024
 )
 
-var pushoverKey = regexp.MustCompile(`^[A-Za-z0-9]{30}$`)
+var keyPattern = regexp.MustCompile(`^[A-Za-z0-9]{30}$`)
 
 // Apprise's priority names. Emergency (2) needs retry and expire, which pover
 // does not support yet.
-var pushoverPriorities = map[string]int{
+var priorities = map[string]int{
 	"low":      -2,
 	"moderate": -1,
 	"normal":   0,
 	"high":     1,
 }
 
-type pushover struct {
+// Option configures a Pushover Plugin.
+type Option func(*Plugin)
+
+// WithEndpoint overrides the Pushover messages API endpoint.
+func WithEndpoint(endpoint string) Option {
+	return func(p *Plugin) {
+		if endpoint != "" {
+			p.endpoint = endpoint
+		}
+	}
+}
+
+// WithHTTPClient overrides the HTTP client used to call Pushover.
+func WithHTTPClient(client *http.Client) Option {
+	return func(p *Plugin) {
+		if client != nil {
+			p.client = client
+		}
+	}
+}
+
+// Plugin implements Pushover notifications for pover:// URLs.
+type Plugin struct {
 	endpoint string
 	client   *http.Client
 }
 
-func newPushover(endpoint string) *pushover {
-	return &pushover{endpoint: endpoint, client: &http.Client{Timeout: 10 * time.Second}}
+// New creates a Pushover plugin targeting DefaultEndpoint unless overridden via options.
+func New(opts ...Option) *Plugin {
+	p := &Plugin{
+		endpoint: DefaultEndpoint,
+		client:   &http.Client{Timeout: 10 * time.Second},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
-func (p *pushover) scheme() string { return "pover" }
+// Name returns the human-readable notification service name.
+func (p *Plugin) Name() string {
+	return "Pushover"
+}
 
-type pushoverTarget struct {
-	p        *pushover
+// Schemes returns the Apprise URL schemes handled by Pushover.
+func (p *Plugin) Schemes() []string {
+	return []string{"pover"}
+}
+
+type target struct {
+	p        *Plugin
 	user     string
 	token    string
 	devices  []string
@@ -55,23 +99,23 @@ type pushoverTarget struct {
 	linkText string
 }
 
-// parse reads pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=].
-func (p *pushover) parse(u *url.URL) (target, error) {
+// Parse reads pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=].
+func (p *Plugin) Parse(u *url.URL) (notify.Target, error) {
 	if u.User == nil {
 		return nil, errors.New("pover URL needs USER_KEY@APP_TOKEN")
 	}
 
-	t := &pushoverTarget{p: p, user: u.User.Username(), token: u.Host}
+	t := &target{p: p, user: u.User.Username(), token: u.Host}
 
 	if _, hasPassword := u.User.Password(); hasPassword {
 		return nil, errors.New("pover URL takes USER_KEY@APP_TOKEN, not a password")
 	}
 
-	if !pushoverKey.MatchString(t.user) {
+	if !keyPattern.MatchString(t.user) {
 		return nil, errors.New("pover user key must be 30 letters or digits")
 	}
 
-	if !pushoverKey.MatchString(t.token) {
+	if !keyPattern.MatchString(t.token) {
 		return nil, errors.New("pover app token must be 30 letters or digits")
 	}
 
@@ -86,11 +130,10 @@ func (p *pushover) parse(u *url.URL) (target, error) {
 
 		switch key {
 		case "priority":
-			prio, err := parsePushoverPriority(v)
+			prio, err := parsePriority(v)
 			if err != nil {
 				return nil, err
 			}
-
 			t.priority = prio
 		case "sound":
 			t.sound = v
@@ -106,8 +149,8 @@ func (p *pushover) parse(u *url.URL) (target, error) {
 	return t, nil
 }
 
-func parsePushoverPriority(v string) (int, error) {
-	if prio, ok := pushoverPriorities[strings.ToLower(v)]; ok {
+func parsePriority(v string) (int, error) {
+	if prio, ok := priorities[strings.ToLower(v)]; ok {
 		return prio, nil
 	}
 
@@ -119,15 +162,15 @@ func parsePushoverPriority(v string) (int, error) {
 	return prio, nil
 }
 
-func (t *pushoverTarget) send(r *http.Request, m message) error {
+func (t *target) Send(ctx context.Context, m notify.Message) error {
 	form := url.Values{
 		"token":   {t.token},
 		"user":    {t.user},
-		"message": {truncate(m.Body, pushoverMessageMax)},
+		"message": {truncate(m.Body, messageMax)},
 	}
 
 	if m.Title != "" {
-		form.Set("title", truncate(m.Title, pushoverTitleMax))
+		form.Set("title", truncate(m.Title, titleMax))
 	}
 
 	if len(t.devices) > 0 {
@@ -150,7 +193,7 @@ func (t *pushoverTarget) send(r *http.Request, m message) error {
 		form.Set("url_title", t.linkText)
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, t.p.endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.p.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -189,6 +232,5 @@ func truncate(s string, max int) string {
 	}
 
 	runes := []rune(s)
-
 	return string(runes[:max-1]) + "…"
 }
