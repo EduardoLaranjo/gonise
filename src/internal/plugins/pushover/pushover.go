@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/EduardoLaranjo/pover/src/internal/notify"
+	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 )
 
 const (
@@ -28,7 +28,7 @@ const (
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9]{30}$`)
 
-// Apprise's priority names. Emergency (2) needs retry and expire, which pover
+// Apprise's priority names. Emergency (2) needs retry and expire, which gonise
 // does not support yet.
 var priorities = map[string]int{
 	"low":      -2,

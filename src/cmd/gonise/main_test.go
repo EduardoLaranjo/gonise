@@ -36,7 +36,7 @@ type recordedRequest struct {
 }
 
 type testEnv struct {
-	poverURL   string
+	goniseURL  string
 	appriseURL string
 	mockURL    string
 	client     *http.Client
@@ -46,14 +46,14 @@ func setupEnv(t *testing.T) *testEnv {
 	t.Helper()
 
 	env := &testEnv{
-		poverURL:   envOrDefault("POVER_URL", "http://127.0.0.1:8000"),
+		goniseURL:  envOrDefault("GONISE_URL", "http://127.0.0.1:8000"),
 		appriseURL: envOrDefault("APPRISE_URL", "http://127.0.0.1:8001"),
 		mockURL:    envOrDefault("MOCK_UPSTREAM_URL", "http://127.0.0.1:9000"),
 		client:     &http.Client{Timeout: 10 * time.Second},
 	}
 
 	env.waitHealthy(t, "mock-upstream", env.mockURL+"/_health")
-	env.waitHealthy(t, "pover", env.poverURL+"/status")
+	env.waitHealthy(t, "gonise", env.goniseURL+"/status")
 	env.waitHealthy(t, "apprise", env.appriseURL+"/status")
 
 	env.resetMockResponse(t)
@@ -249,7 +249,7 @@ func TestEndpoints(t *testing.T) {
 
 	t.Run("happyPath", func(t *testing.T) {
 		t.Run("statusReturns200", func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/status", nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.goniseURL+"/status", nil)
 			require.NoError(t, err)
 
 			resp, err := env.client.Do(req)
@@ -260,7 +260,7 @@ func TestEndpoints(t *testing.T) {
 		})
 
 		t.Run("docsReturns200", func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/docs", nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.goniseURL+"/docs", nil)
 			require.NoError(t, err)
 
 			resp, err := env.client.Do(req)
@@ -271,7 +271,7 @@ func TestEndpoints(t *testing.T) {
 		})
 
 		t.Run("openAPISpecReturns200", func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/openapi.json", nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.goniseURL+"/openapi.json", nil)
 			require.NoError(t, err)
 
 			resp, err := env.client.Do(req)
@@ -284,7 +284,7 @@ func TestEndpoints(t *testing.T) {
 
 	t.Run("unhappyPath", func(t *testing.T) {
 		t.Run("detailsReturns404", func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/details", nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.goniseURL+"/details", nil)
 			require.NoError(t, err)
 
 			resp, err := env.client.Do(req)
@@ -311,20 +311,20 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				"type":  "success",
 			}
 
-			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			goniseStatus, _, goniseReqs := env.sendAndCapture(t, env.goniseURL+"/notify", payload)
 			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
 
-			assert.Equal(t, http.StatusOK, poverStatus)
-			assert.Equal(t, appriseStatus, poverStatus)
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
 
-			require.Len(t, poverReqs, 1)
+			require.Len(t, goniseReqs, 1)
 			require.Len(t, appriseReqs, 1)
 
-			pForm := poverReqs[0].Form
+			pForm := goniseReqs[0].Form
 			aForm := appriseReqs[0].Form
 
-			assert.Equal(t, "/1/messages.json", poverReqs[0].Path)
-			assert.Equal(t, appriseReqs[0].Path, poverReqs[0].Path)
+			assert.Equal(t, "/1/messages.json", goniseReqs[0].Path)
+			assert.Equal(t, appriseReqs[0].Path, goniseReqs[0].Path)
 			assert.Equal(t, aForm.Get("token"), pForm.Get("token"))
 			assert.Equal(t, aForm.Get("user"), pForm.Get("user"))
 			assert.Equal(t, aForm.Get("title"), pForm.Get("title"))
@@ -344,15 +344,15 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				"type":  "warning",
 			}
 
-			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			goniseStatus, _, goniseReqs := env.sendAndCapture(t, env.goniseURL+"/notify", payload)
 			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
 
-			assert.Equal(t, http.StatusOK, poverStatus)
-			assert.Equal(t, appriseStatus, poverStatus)
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
 
-			assert.Equal(t, collectDevicesByCredential(appriseReqs), collectDevicesByCredential(poverReqs))
+			assert.Equal(t, collectDevicesByCredential(appriseReqs), collectDevicesByCredential(goniseReqs))
 
-			pByCred := firstByCredential(poverReqs)
+			pByCred := firstByCredential(goniseReqs)
 			aByCred := firstByCredential(appriseReqs)
 			require.Len(t, pByCred, 2)
 			require.Len(t, aByCred, 2)
@@ -392,15 +392,15 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				"type":  "info",
 			}
 
-			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			goniseStatus, _, goniseReqs := env.sendAndCapture(t, env.goniseURL+"/notify", payload)
 			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
 
-			assert.Equal(t, http.StatusOK, poverStatus)
-			assert.Equal(t, appriseStatus, poverStatus)
-			require.Len(t, poverReqs, 2)
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			require.Len(t, goniseReqs, 2)
 			require.Len(t, appriseReqs, 2)
 
-			pByCred := firstByCredential(poverReqs)
+			pByCred := firstByCredential(goniseReqs)
 			aByCred := firstByCredential(appriseReqs)
 			for _, key := range []string{testUser1 + "@" + testToken1, testUser2 + "@" + testToken2} {
 				require.Contains(t, pByCred, key)
@@ -423,15 +423,15 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				"type":  "failure",
 			}
 
-			poverStatus, poverBody, _ := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			goniseStatus, goniseBody, _ := env.sendAndCapture(t, env.goniseURL+"/notify", payload)
 			appriseStatus, _, _ := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
 
-			assert.Equal(t, http.StatusFailedDependency, poverStatus)
-			assert.Equal(t, appriseStatus, poverStatus)
-			assertNoSecrets(t, poverBody)
+			assert.Equal(t, http.StatusFailedDependency, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			assertNoSecrets(t, goniseBody)
 
 			var parsed map[string]any
-			require.NoError(t, json.Unmarshal([]byte(poverBody), &parsed))
+			require.NoError(t, json.Unmarshal([]byte(goniseBody), &parsed))
 			assert.NotEmpty(t, parsed["error"])
 		})
 
@@ -465,13 +465,13 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
-					poverStatus, poverBody, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", tc.payload)
-					assert.Equal(t, http.StatusBadRequest, poverStatus)
-					assert.Empty(t, poverReqs)
-					assertNoSecrets(t, poverBody)
+					goniseStatus, goniseBody, goniseReqs := env.sendAndCapture(t, env.goniseURL+"/notify", tc.payload)
+					assert.Equal(t, http.StatusBadRequest, goniseStatus)
+					assert.Empty(t, goniseReqs)
+					assertNoSecrets(t, goniseBody)
 
 					var parsed map[string]any
-					require.NoError(t, json.Unmarshal([]byte(poverBody), &parsed))
+					require.NoError(t, json.Unmarshal([]byte(goniseBody), &parsed))
 					assert.NotEmpty(t, parsed["error"])
 
 					appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", tc.payload)

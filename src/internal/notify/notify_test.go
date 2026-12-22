@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/httpserver"
-	"github.com/EduardoLaranjo/pover/src/internal/notify"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
+	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 )
 
 type stubPlugin struct {
@@ -51,7 +51,7 @@ func newTestRouter(t *testing.T, opts []notify.ServiceOption, plugins ...notify.
 	svc := notify.NewService(reg, logger, opts...)
 
 	router := chi.NewMux()
-	api := httpserver.NewAPI(router, "pover-test", "test")
+	api := httpserver.NewAPI(router, "gonise-test", "test")
 	notify.RegisterHandlers(api, svc, logger)
 
 	return router

@@ -24,7 +24,7 @@ const (
 // Config holds HTTP server settings loaded from environment variables.
 type Config struct {
 	Port              string        `envconfig:"PORT" default:"8000"`
-	ListenAddr        string        `envconfig:"POVER_LISTEN"`
+	ListenAddr        string        `envconfig:"GONISE_LISTEN"`
 	ShutdownTimeout   time.Duration `envconfig:"HTTP_SHUTDOWN_TIMEOUT" default:"10s"`
 	ReadHeaderTimeout time.Duration `envconfig:"HTTP_READ_HEADER_TIMEOUT" default:"5s"`
 	ReadTimeout       time.Duration `envconfig:"HTTP_READ_TIMEOUT" default:"10s"`
@@ -32,7 +32,7 @@ type Config struct {
 	IdleTimeout       time.Duration `envconfig:"HTTP_IDLE_TIMEOUT" default:"60s"`
 }
 
-// Addr returns the effective listen address. POVER_LISTEN takes precedence over PORT.
+// Addr returns the effective listen address. GONISE_LISTEN takes precedence over PORT.
 func (c Config) Addr() string {
 	if c.ListenAddr != "" {
 		return c.ListenAddr

@@ -1,4 +1,4 @@
-# pover
+# gonise
 
 A small server for the [Apprise API](https://github.com/caronc/apprise-api)'s
 stateless `POST /notify`, enough for clients such as
@@ -11,7 +11,7 @@ It is not affiliated with Apprise and supports only what is listed here.
 ## API
 
 - `POST /notify` — send a stateless notification
-- `GET /status` — health check (`200` healthy, `417` degraded); called by `pover healthcheck`
+- `GET /status` — health check (`200` healthy, `417` degraded); called by `gonise healthcheck`
 - `GET /docs` and `GET /openapi.json` — interactive OpenAPI documentation (powered by Huma v2)
 
 ### `POST /notify`
@@ -46,7 +46,7 @@ pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=]
 ## Configuration
 
 - `PORT`: listen port, default `8000`.
-- `POVER_LISTEN`: full listen address (overrides `PORT`), e.g. `:8000`.
+- `GONISE_LISTEN`: full listen address (overrides `PORT`), e.g. `:8000`.
 - `APPRISE_STATELESS_URLS`: default notify URLs used when `urls` is omitted from `POST /notify`.
 - `LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`.
 - `LOG_FORMAT`: `json` (default) or `text`.
@@ -55,7 +55,7 @@ pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=]
 
 ```text
 src/
-├── cmd/pover/              # Entrypoint & Docker Compose Apprise differential tests
+├── cmd/gonise/             # Entrypoint & Docker Compose Apprise differential tests
 └── internal/
     ├── foundation/         # Huma/Chi HTTP server, status endpoint, slog logger
     ├── notify/             # Registry, Plugin/Target interfaces, Service, POST /notify
@@ -67,7 +67,7 @@ test/
 Common commands (via `just`):
 
 - `just test-unit` — run unit and plugin conformance tests (`go test -count=1 -v -race ./src/internal/... ./test/...`)
-- `just test-integration` — start Docker Compose (`pover`, `caronc/apprise:v2.4.0`, `mock-upstream`) and run black-box differential tests (`./src/cmd/pover`)
+- `just test-integration` — start Docker Compose (`gonise`, `caronc/apprise:v2.4.0`, `mock-upstream`) and run black-box differential tests (`./src/cmd/gonise`)
 - `just test` — run both unit and integration suites
 - `just up` / `just down` — start or stop the local Docker Compose test stack
 
@@ -76,4 +76,4 @@ See [docs/roadmap.md](docs/roadmap.md) for planned `/notify` capabilities and fu
 ## Releasing
 
 Versions are calendar dates. Push a `vYYYY.MM.DD` tag, or `vYYYY.MM.DD.N` for another
-release on the same day; CI tests, then publishes `ghcr.io/<owner>/pover:YYYY.MM.DD`.
+release on the same day; CI tests, then publishes `ghcr.io/<owner>/gonise:YYYY.MM.DD`.

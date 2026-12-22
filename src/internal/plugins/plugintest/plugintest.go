@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/EduardoLaranjo/pover/src/internal/notify"
+	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 )
 
 // Config defines the inputs required to run the shared plugin conformance suite.
@@ -36,7 +36,7 @@ type Config struct {
 	UnknownParamURL string
 }
 
-// RunConformance verifies that a notification plugin obeys pover's shared contract:
+// RunConformance verifies that a notification plugin obeys gonise's shared contract:
 // non-empty metadata, strict query parameter validation, malformed URL rejection,
 // upstream HTTP failure handling, prompt context cancellation, and zero credential leaks.
 func RunConformance(t *testing.T, cfg Config) {
