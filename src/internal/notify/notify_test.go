@@ -184,6 +184,135 @@ func TestSendNotificationHandler(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "fallback", gotHost)
 		})
+
+		t.Run("acceptsFormURLEncoded", func(t *testing.T) {
+			var received []notify.Message
+			var hosts []string
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(u *url.URL) (notify.Target, error) {
+					hosts = append(hosts, u.Host)
+					return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+						received = append(received, msg)
+						return nil
+					}}, nil
+				},
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			form := url.Values{
+				"urls":   {"stub://first", "stub://second"},
+				"title":  {"Deploy"},
+				"body":   {"stack: web"},
+				"type":   {"success"},
+				"format": {"markdown"},
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, []string{"first", "second"}, hosts)
+			require.Len(t, received, 2)
+			assert.Equal(t, "Deploy", received[0].Title)
+			assert.Equal(t, "stack: web", received[0].Body)
+			assert.Equal(t, notify.TypeSuccess, received[0].Type)
+			assert.Equal(t, notify.FormatMarkdown, received[0].Format)
+		})
+
+		t.Run("acceptsRawTextContentTypes", func(t *testing.T) {
+			cases := []struct {
+				name        string
+				contentType string
+				body        string
+				wantFormat  string
+			}{
+				{
+					name:        "textPlain",
+					contentType: "text/plain; charset=utf-8",
+					body:        "plain message",
+					wantFormat:  notify.FormatText,
+				},
+				{
+					name:        "textMarkdown",
+					contentType: "text/markdown",
+					body:        "**bold** message",
+					wantFormat:  notify.FormatMarkdown,
+				},
+				{
+					name:        "textHTML",
+					contentType: "text/html; charset=utf-8",
+					body:        "<b>bold</b> message",
+					wantFormat:  notify.FormatHTML,
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					var got notify.Message
+					plugin := &stubPlugin{
+						name:    "Stub",
+						schemes: []string{"stub"},
+						parseFn: func(_ *url.URL) (notify.Target, error) {
+							return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+								got = msg
+								return nil
+							}}, nil
+						},
+					}
+
+					router := newTestRouter(t, []notify.ServiceOption{notify.WithStatelessURLs([]string{"stub://default"})}, plugin)
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(tc.body))
+					req.Header.Set("Content-Type", tc.contentType)
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+
+					require.Equal(t, http.StatusOK, rec.Code)
+					assert.Equal(t, tc.body, got.Body)
+					assert.Equal(t, tc.wantFormat, got.Format)
+					assert.Equal(t, notify.TypeInfo, got.Type)
+				})
+			}
+		})
+
+		t.Run("openAPIDocumentsSupportedContentTypes", func(t *testing.T) {
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/openapi.json", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var spec struct {
+				Paths map[string]struct {
+					Post struct {
+						RequestBody struct {
+							Content map[string]any `json:"content"`
+						} `json:"requestBody"`
+					} `json:"post"`
+				} `json:"paths"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &spec))
+
+			content := spec.Paths["/notify"].Post.RequestBody.Content
+			for _, ct := range []string{
+				"application/json",
+				"application/x-www-form-urlencoded",
+				"text/plain",
+				"text/markdown",
+				"text/html",
+			} {
+				assert.Contains(t, content, ct)
+			}
+		})
 	})
 
 	t.Run("unhappyPath", func(t *testing.T) {
@@ -264,6 +393,76 @@ func TestSendNotificationHandler(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			assert.Equal(t, http.StatusNotFound, rec.Code)
+		})
+
+		t.Run("unsupportedContentTypeReturns415WithoutCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader("stub://"+secret))
+			req.Header.Set("Content-Type", "application/xml")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+			assert.NotContains(t, rec.Body.String(), secret)
+		})
+
+		t.Run("invalidContentTypeHeaderReturns400", func(t *testing.T) {
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(`{"body":"hello"}`))
+			req.Header.Set("Content-Type", "invalid/type; broken=")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+
+		t.Run("malformedFormBodyReturns400WithoutCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader("urls=stub://"+secret+"%ZZ&body=hello"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.NotContains(t, rec.Body.String(), secret)
+		})
+
+		t.Run("malformedJSONNeverLeaksCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader(`{"urls":"stub://`+secret))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.NotContains(t, rec.Body.String(), secret)
 		})
 	})
 }

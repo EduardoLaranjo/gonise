@@ -6,8 +6,6 @@ and Apprise differential coverage.
 
 ## Future `/notify` Capabilities
 
-- **Additional request content types:** Support `application/x-www-form-urlencoded`,
-  `text/plain`, `text/markdown`, and `text/html` alongside JSON.
 - **`X-Apprise-*` headers & query parameters:** Support Apprise API header and query
   overrides (e.g. `X-Apprise-Log-Level`, format/type parameters).
 - **Concurrent multi-target fan-out:** Deliver to multiple target URLs concurrently

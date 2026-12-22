@@ -16,7 +16,10 @@ It is not affiliated with Apprise and supports only what is listed here.
 
 ### `POST /notify`
 
-Send a JSON body:
+Supports `application/json`, `application/x-www-form-urlencoded`, `text/plain`,
+`text/markdown`, and `text/html` request bodies.
+
+JSON example:
 
 ```json
 {"urls": "pover://USER_KEY@APP_TOKEN", "title": "Deployed", "body": "stack: web", "type": "success"}
@@ -26,12 +29,14 @@ Send a JSON body:
   or a JSON array of strings. Optional if `APPRISE_STATELESS_URLS` is set.
 - `body`: required. `title` is optional.
 - `type`: `info` (default), `success`, `warning`, or `failure`.
-- `format`: optional; `text`, `markdown`, or `html`.
+- `format`: optional; `text`, `markdown`, or `html`. Raw `text/plain`, `text/markdown`,
+  and `text/html` bodies set `body` to the raw request payload and default `format`
+  accordingly (using `APPRISE_STATELESS_URLS`).
 
 Responses are JSON. `200` means every URL was delivered, `400` a bad request,
-`424` that at least one delivery failed. Error responses include an `error` field
-and name URLs strictly by position (`url 0`), never by content, because URLs carry
-credentials.
+`415` an unsupported `Content-Type`, `424` that at least one delivery failed. Error
+responses include an `error` field and name URLs strictly by position (`url 0`),
+never by content, because URLs carry credentials.
 
 ## Pushover URLs
 

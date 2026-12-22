@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -59,14 +63,14 @@ func (URLList) Schema(_ huma.Registry) *huma.Schema {
 	}
 }
 
-// SendNotificationRequest represents the HTTP input for POST /notify.
+// SendNotificationRequest represents the HTTP input for POST /notify across
+// JSON, form-urlencoded, and raw text content types.
 type SendNotificationRequest struct {
-	Body SendNotificationBody
+	ContentType string `header:"Content-Type"`
+	RawBody     []byte
 }
 
-// SendNotificationBody represents the JSON payload for stateless POST /notify.
-// Validation is delegated to the service layer so all validation errors
-// consistently return 400 Bad Request (matching Apprise API).
+// SendNotificationBody represents the structured payload for stateless POST /notify.
 type SendNotificationBody struct {
 	URLs   URLList `json:"urls,omitempty" required:"false" doc:"One or more Apprise notification URLs"`
 	Title  string  `json:"title,omitempty" required:"false" doc:"Optional message title"`
@@ -96,6 +100,21 @@ func RegisterHandlers(api huma.API, svc Notifier, logger *slog.Logger) {
 		Description: "Sends one or more notifications to the URLs supplied in the payload or APPRISE_STATELESS_URLS.",
 		Tags:        []string{"Stateless"},
 	}, SendNotification(svc, logger))
+
+	if pathItem := api.OpenAPI().Paths["/notify"]; pathItem != nil && pathItem.Post != nil {
+		jsonSchema := api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[SendNotificationBody](), false, "SendNotificationBody")
+		textSchema := &huma.Schema{Type: huma.TypeString}
+		pathItem.Post.RequestBody = &huma.RequestBody{
+			Required: true,
+			Content: map[string]*huma.MediaType{
+				"application/json":                  {Schema: jsonSchema},
+				"application/x-www-form-urlencoded": {Schema: jsonSchema},
+				"text/plain":                        {Schema: textSchema},
+				"text/markdown":                     {Schema: textSchema},
+				"text/html":                         {Schema: textSchema},
+			},
+		}
+	}
 }
 
 // SendNotification returns a Huma handler function for POST /notify.
@@ -105,13 +124,61 @@ func SendNotification(svc Notifier, logger *slog.Logger) func(context.Context, *
 	}
 
 	return func(ctx context.Context, req *SendNotificationRequest) (*SendNotificationResponse, error) {
-		res, err := svc.Notify(ctx, NotifyInput{
-			URLs:   []string(req.Body.URLs),
-			Title:  req.Body.Title,
-			Body:   req.Body.Body,
-			Type:   req.Body.Type,
-			Format: req.Body.Format,
-		})
+		mediaType := "application/json"
+		if strings.TrimSpace(req.ContentType) != "" {
+			parsed, _, err := mime.ParseMediaType(req.ContentType)
+			if err != nil {
+				return nil, huma.Error400BadRequest("invalid Content-Type header")
+			}
+			mediaType = strings.ToLower(parsed)
+		}
+
+		var input NotifyInput
+		switch mediaType {
+		case "application/json":
+			var body SendNotificationBody
+			if err := json.Unmarshal(req.RawBody, &body); err != nil {
+				return nil, huma.Error400BadRequest("invalid JSON request body")
+			}
+			input = NotifyInput{
+				URLs:   []string(body.URLs),
+				Title:  body.Title,
+				Body:   body.Body,
+				Type:   body.Type,
+				Format: body.Format,
+			}
+		case "application/x-www-form-urlencoded":
+			values, err := url.ParseQuery(string(req.RawBody))
+			if err != nil {
+				return nil, huma.Error400BadRequest("invalid form-encoded request body")
+			}
+			input = NotifyInput{
+				URLs:   values["urls"],
+				Title:  values.Get("title"),
+				Body:   values.Get("body"),
+				Type:   values.Get("type"),
+				Format: values.Get("format"),
+			}
+		case "text/plain":
+			input = NotifyInput{
+				Body:   string(req.RawBody),
+				Format: FormatText,
+			}
+		case "text/markdown":
+			input = NotifyInput{
+				Body:   string(req.RawBody),
+				Format: FormatMarkdown,
+			}
+		case "text/html":
+			input = NotifyInput{
+				Body:   string(req.RawBody),
+				Format: FormatHTML,
+			}
+		default:
+			return nil, huma.Error415UnsupportedMediaType("unsupported Content-Type")
+		}
+
+		res, err := svc.Notify(ctx, input)
 
 		var valErr *ValidationError
 		if errors.As(err, &valErr) {

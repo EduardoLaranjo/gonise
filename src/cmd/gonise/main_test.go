@@ -195,6 +195,26 @@ func (e *testEnv) sendAndCapture(t *testing.T, endpoint string, payload any) (in
 	return status, body, e.getRequests(t)
 }
 
+func (e *testEnv) sendFormAndCapture(t *testing.T, endpoint string, form url.Values) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody), e.getRequests(t)
+}
+
 func assertNoSecrets(t *testing.T, text string) {
 	t.Helper()
 
@@ -408,6 +428,28 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				assert.Equal(t, aByCred[key].Form.Get("title"), pByCred[key].Form.Get("title"))
 				assert.Equal(t, aByCred[key].Form.Get("message"), pByCred[key].Form.Get("message"))
 			}
+		})
+
+		t.Run("formURLEncodedPayload", func(t *testing.T) {
+			form := url.Values{
+				"urls":  {url1},
+				"title": {"Form Notification"},
+				"body":  {"delivered via form-urlencoded"},
+				"type":  {"info"},
+			}
+
+			goniseStatus, _, goniseReqs := env.sendFormAndCapture(t, env.goniseURL+"/notify", form)
+			appriseStatus, _, appriseReqs := env.sendFormAndCapture(t, env.appriseURL+"/notify", form)
+
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			require.Len(t, goniseReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			assert.Equal(t, appriseReqs[0].Form.Get("token"), goniseReqs[0].Form.Get("token"))
+			assert.Equal(t, appriseReqs[0].Form.Get("user"), goniseReqs[0].Form.Get("user"))
+			assert.Equal(t, appriseReqs[0].Form.Get("title"), goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, appriseReqs[0].Form.Get("message"), goniseReqs[0].Form.Get("message"))
 		})
 	})
 
