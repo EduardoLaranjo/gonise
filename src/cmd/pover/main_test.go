@@ -1,0 +1,488 @@
+//go:build integration
+
+package main_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testUser1  = "uQiRzpo4DXghDmr9QzzfQu27cmVRsG"
+	testToken1 = "azGDORePK8gMaC0QOYAMyEEuzJnyUi"
+	testUser2  = "aBcDeFgHiJkLmNoPqRsTuVwXyZ1234"
+	testToken2 = "9876543210ZyXwVuTsRqPoNmLkJiHg"
+)
+
+type recordedRequest struct {
+	Method  string              `json:"method"`
+	Host    string              `json:"host"`
+	Path    string              `json:"path"`
+	Query   url.Values          `json:"query,omitempty"`
+	Headers map[string][]string `json:"headers,omitempty"`
+	RawBody string              `json:"raw_body"`
+	Form    url.Values          `json:"form,omitempty"`
+}
+
+type testEnv struct {
+	poverURL   string
+	appriseURL string
+	mockURL    string
+	client     *http.Client
+}
+
+func setupEnv(t *testing.T) *testEnv {
+	t.Helper()
+
+	env := &testEnv{
+		poverURL:   envOrDefault("POVER_URL", "http://127.0.0.1:8000"),
+		appriseURL: envOrDefault("APPRISE_URL", "http://127.0.0.1:8001"),
+		mockURL:    envOrDefault("MOCK_UPSTREAM_URL", "http://127.0.0.1:9000"),
+		client:     &http.Client{Timeout: 10 * time.Second},
+	}
+
+	env.waitHealthy(t, "mock-upstream", env.mockURL+"/_health")
+	env.waitHealthy(t, "pover", env.poverURL+"/status")
+	env.waitHealthy(t, "apprise", env.appriseURL+"/status")
+
+	env.resetMockResponse(t)
+	env.clearRequests(t)
+	t.Cleanup(func() {
+		env.resetMockResponse(t)
+		env.clearRequests(t)
+	})
+
+	return env
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return fallback
+}
+
+func (e *testEnv) waitHealthy(t *testing.T, name, endpoint string) {
+	t.Helper()
+
+	deadline := time.Now().Add(30 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+		require.NoError(t, err)
+
+		resp, err := e.client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
+			lastErr = err
+		} else {
+			lastErr = err
+		}
+
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	require.Failf(t, "service not healthy", "%s (%s) did not return 200 within timeout: %v", name, endpoint, lastErr)
+}
+
+func (e *testEnv) clearRequests(t *testing.T) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, e.mockURL+"/_requests", nil)
+	require.NoError(t, err)
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+}
+
+func (e *testEnv) getRequests(t *testing.T) []recordedRequest {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.mockURL+"/_requests", nil)
+	require.NoError(t, err)
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var recorded []recordedRequest
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&recorded))
+	return recorded
+}
+
+func (e *testEnv) setMockResponse(t *testing.T, status int, body string) {
+	t.Helper()
+
+	payload, err := json.Marshal(map[string]any{
+		"status": status,
+		"body":   body,
+	})
+	require.NoError(t, err)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.mockURL+"/_response", bytes.NewReader(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func (e *testEnv) resetMockResponse(t *testing.T) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, e.mockURL+"/_response", nil)
+	require.NoError(t, err)
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+}
+
+func (e *testEnv) postJSON(t *testing.T, endpoint string, payload any) (int, string) {
+	t.Helper()
+
+	var bodyBytes []byte
+	switch v := payload.(type) {
+	case string:
+		bodyBytes = []byte(v)
+	default:
+		var err error
+		bodyBytes, err = json.Marshal(v)
+		require.NoError(t, err)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody)
+}
+
+func (e *testEnv) sendAndCapture(t *testing.T, endpoint string, payload any) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+	status, body := e.postJSON(t, endpoint, payload)
+	return status, body, e.getRequests(t)
+}
+
+func assertNoSecrets(t *testing.T, text string) {
+	t.Helper()
+
+	for _, secret := range []string{testUser1, testToken1, testUser2, testToken2} {
+		assert.NotContains(t, text, secret, "response leaked credential")
+	}
+}
+
+func collectDevicesByCredential(reqs []recordedRequest) map[string][]string {
+	out := make(map[string][]string)
+	for _, r := range reqs {
+		key := r.Form.Get("user") + "@" + r.Form.Get("token")
+		dev := strings.TrimSpace(r.Form.Get("device"))
+		if dev == "" {
+			if _, ok := out[key]; !ok {
+				out[key] = nil
+			}
+			continue
+		}
+		for _, part := range strings.Split(dev, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out[key] = append(out[key], trimmed)
+			}
+		}
+	}
+	for k := range out {
+		sort.Strings(out[k])
+	}
+	return out
+}
+
+func firstByCredential(reqs []recordedRequest) map[string]recordedRequest {
+	out := make(map[string]recordedRequest)
+	for _, r := range reqs {
+		key := r.Form.Get("user") + "@" + r.Form.Get("token")
+		if _, exists := out[key]; !exists {
+			out[key] = r
+		}
+	}
+	return out
+}
+
+func normalizePriority(v string) string {
+	if v == "" {
+		return "0"
+	}
+	return v
+}
+
+func TestEndpoints(t *testing.T) {
+	env := setupEnv(t)
+
+	t.Run("happyPath", func(t *testing.T) {
+		t.Run("statusReturns200", func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/status", nil)
+			require.NoError(t, err)
+
+			resp, err := env.client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+		})
+
+		t.Run("docsReturns200", func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/docs", nil)
+			require.NoError(t, err)
+
+			resp, err := env.client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+		})
+
+		t.Run("openAPISpecReturns200", func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/openapi.json", nil)
+			require.NoError(t, err)
+
+			resp, err := env.client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+		})
+	})
+
+	t.Run("unhappyPath", func(t *testing.T) {
+		t.Run("detailsReturns404", func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, env.poverURL+"/details", nil)
+			require.NoError(t, err)
+
+			resp, err := env.client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+		})
+	})
+}
+
+func TestAppriseDifferentialNotify(t *testing.T) {
+	env := setupEnv(t)
+
+	url1 := "pover://" + testUser1 + "@" + testToken1
+	url2 := "pover://" + testUser2 + "@" + testToken2
+
+	t.Run("happyPath", func(t *testing.T) {
+		t.Run("docoCDPayload", func(t *testing.T) {
+			payload := map[string]string{
+				"urls":  url1,
+				"title": "✅ Deployment completed",
+				"body":  "stack: grafana",
+				"type":  "success",
+			}
+
+			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
+
+			assert.Equal(t, http.StatusOK, poverStatus)
+			assert.Equal(t, appriseStatus, poverStatus)
+
+			require.Len(t, poverReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			pForm := poverReqs[0].Form
+			aForm := appriseReqs[0].Form
+
+			assert.Equal(t, "/1/messages.json", poverReqs[0].Path)
+			assert.Equal(t, appriseReqs[0].Path, poverReqs[0].Path)
+			assert.Equal(t, aForm.Get("token"), pForm.Get("token"))
+			assert.Equal(t, aForm.Get("user"), pForm.Get("user"))
+			assert.Equal(t, aForm.Get("title"), pForm.Get("title"))
+			assert.Equal(t, aForm.Get("message"), pForm.Get("message"))
+			assert.Equal(t, aForm.Get("device"), pForm.Get("device"))
+			assert.Equal(t, normalizePriority(aForm.Get("priority")), normalizePriority(pForm.Get("priority")))
+			assert.Equal(t, aForm.Get("url"), pForm.Get("url"))
+			assert.Equal(t, aForm.Get("url_title"), pForm.Get("url_title"))
+		})
+
+		t.Run("multipleURLsAndPushoverOptions", func(t *testing.T) {
+			urls := url1 + "/phone/laptop?priority=high&sound=siren&url=https://example.com&url_title=Open, " + url2
+			payload := map[string]string{
+				"urls":  urls,
+				"title": "Alert",
+				"body":  "disk usage high",
+				"type":  "warning",
+			}
+
+			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
+
+			assert.Equal(t, http.StatusOK, poverStatus)
+			assert.Equal(t, appriseStatus, poverStatus)
+
+			assert.Equal(t, collectDevicesByCredential(appriseReqs), collectDevicesByCredential(poverReqs))
+
+			pByCred := firstByCredential(poverReqs)
+			aByCred := firstByCredential(appriseReqs)
+			require.Len(t, pByCred, 2)
+			require.Len(t, aByCred, 2)
+
+			key1 := testUser1 + "@" + testToken1
+			pForm1 := pByCred[key1].Form
+			aForm1 := aByCred[key1].Form
+
+			assert.Equal(t, aForm1.Get("token"), pForm1.Get("token"))
+			assert.Equal(t, aForm1.Get("user"), pForm1.Get("user"))
+			assert.Equal(t, aForm1.Get("title"), pForm1.Get("title"))
+			assert.Equal(t, aForm1.Get("message"), pForm1.Get("message"))
+			assert.Equal(t, aForm1.Get("priority"), pForm1.Get("priority"))
+			assert.Equal(t, "1", pForm1.Get("priority"))
+			assert.Equal(t, aForm1.Get("sound"), pForm1.Get("sound"))
+			assert.Equal(t, "siren", pForm1.Get("sound"))
+			assert.Equal(t, aForm1.Get("url"), pForm1.Get("url"))
+			assert.Equal(t, "https://example.com", pForm1.Get("url"))
+			assert.Equal(t, aForm1.Get("url_title"), pForm1.Get("url_title"))
+			assert.Equal(t, "Open", pForm1.Get("url_title"))
+
+			key2 := testUser2 + "@" + testToken2
+			pForm2 := pByCred[key2].Form
+			aForm2 := aByCred[key2].Form
+
+			assert.Equal(t, aForm2.Get("token"), pForm2.Get("token"))
+			assert.Equal(t, aForm2.Get("user"), pForm2.Get("user"))
+			assert.Equal(t, aForm2.Get("title"), pForm2.Get("title"))
+			assert.Equal(t, aForm2.Get("message"), pForm2.Get("message"))
+		})
+
+		t.Run("arrayURLsFormat", func(t *testing.T) {
+			payload := map[string]any{
+				"urls":  []string{url1, url2},
+				"title": "Array Delivery",
+				"body":  "sent to two targets",
+				"type":  "info",
+			}
+
+			poverStatus, _, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
+
+			assert.Equal(t, http.StatusOK, poverStatus)
+			assert.Equal(t, appriseStatus, poverStatus)
+			require.Len(t, poverReqs, 2)
+			require.Len(t, appriseReqs, 2)
+
+			pByCred := firstByCredential(poverReqs)
+			aByCred := firstByCredential(appriseReqs)
+			for _, key := range []string{testUser1 + "@" + testToken1, testUser2 + "@" + testToken2} {
+				require.Contains(t, pByCred, key)
+				require.Contains(t, aByCred, key)
+				assert.Equal(t, aByCred[key].Form.Get("title"), pByCred[key].Form.Get("title"))
+				assert.Equal(t, aByCred[key].Form.Get("message"), pByCred[key].Form.Get("message"))
+			}
+		})
+	})
+
+	t.Run("unhappyPath", func(t *testing.T) {
+		t.Run("upstreamFailureReturns424WithoutCredentials", func(t *testing.T) {
+			env.setMockResponse(t, http.StatusBadRequest, `{"status":0,"errors":["application token is invalid"]}`)
+			t.Cleanup(func() { env.resetMockResponse(t) })
+
+			payload := map[string]string{
+				"urls":  url1,
+				"title": "Failing Delivery",
+				"body":  "should fail",
+				"type":  "failure",
+			}
+
+			poverStatus, poverBody, _ := env.sendAndCapture(t, env.poverURL+"/notify", payload)
+			appriseStatus, _, _ := env.sendAndCapture(t, env.appriseURL+"/notify", payload)
+
+			assert.Equal(t, http.StatusFailedDependency, poverStatus)
+			assert.Equal(t, appriseStatus, poverStatus)
+			assertNoSecrets(t, poverBody)
+
+			var parsed map[string]any
+			require.NoError(t, json.Unmarshal([]byte(poverBody), &parsed))
+			assert.NotEmpty(t, parsed["error"])
+		})
+
+		t.Run("invalidRequestsReturn400WithoutCredentials", func(t *testing.T) {
+			cases := []struct {
+				name            string
+				payload         map[string]any
+				compareApprise4 bool
+			}{
+				{
+					name:            "missingBody",
+					payload:         map[string]any{"urls": url1, "title": "t", "body": "   "},
+					compareApprise4: true,
+				},
+				{
+					name:            "missingURLs",
+					payload:         map[string]any{"urls": "", "title": "t", "body": "hello"},
+					compareApprise4: true,
+				},
+				{
+					name:            "invalidType",
+					payload:         map[string]any{"urls": url1, "title": "t", "body": "hello", "type": "critical"},
+					compareApprise4: true,
+				},
+				{
+					name:            "invalidScheme",
+					payload:         map[string]any{"urls": "unknownscheme://" + testUser1 + "@" + testToken1, "body": "hello"},
+					compareApprise4: false,
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					poverStatus, poverBody, poverReqs := env.sendAndCapture(t, env.poverURL+"/notify", tc.payload)
+					assert.Equal(t, http.StatusBadRequest, poverStatus)
+					assert.Empty(t, poverReqs)
+					assertNoSecrets(t, poverBody)
+
+					var parsed map[string]any
+					require.NoError(t, json.Unmarshal([]byte(poverBody), &parsed))
+					assert.NotEmpty(t, parsed["error"])
+
+					appriseStatus, _, appriseReqs := env.sendAndCapture(t, env.appriseURL+"/notify", tc.payload)
+					assert.Empty(t, appriseReqs)
+					if tc.compareApprise4 {
+						assert.Equal(t, http.StatusBadRequest, appriseStatus)
+					} else {
+						assert.NotEqual(t, http.StatusOK, appriseStatus)
+					}
+				})
+			}
+		})
+	})
+}

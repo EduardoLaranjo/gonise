@@ -1,0 +1,55 @@
+services:
+  mock-upstream:
+    build: ./test/mockupstream
+    environment:
+      MOCK_HOSTS: api.pushover.net
+      CA_OUT_PATH: /certs/ca.crt
+      HTTPS_ADDR: ":443"
+      CONTROL_ADDR: ":9000"
+    ports:
+      - "${MOCK_UPSTREAM_PORT:-9000}:9000"
+    volumes:
+      - certs:/certs
+    networks:
+      default:
+        aliases:
+          - api.pushover.net
+    healthcheck:
+      test: ["/mockupstream", "healthcheck"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+      start_period: 1s
+
+  pover:
+    build: .
+    environment:
+      SSL_CERT_FILE: /certs/ca.crt
+    ports:
+      - "${POVER_PORT:-8000}:8000"
+    volumes:
+      - certs:/certs:ro
+    depends_on:
+      mock-upstream:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  apprise:
+    image: caronc/apprise:v2.4.0
+    environment:
+      REQUESTS_CA_BUNDLE: /certs/ca.crt
+      SSL_CERT_FILE: /certs/ca.crt
+    ports:
+      - "${APPRISE_PORT:-8001}:8000"
+    volumes:
+      - certs:/certs:ro
+    depends_on:
+      mock-upstream:
+        condition: service_healthy
+
+volumes:
+  certs:
