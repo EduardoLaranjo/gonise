@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpclient"
 	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
 	"github.com/EduardoLaranjo/gonise/src/internal/foundation/logger"
 	"github.com/EduardoLaranjo/gonise/src/internal/notify"
@@ -66,7 +67,12 @@ func main() {
 
 // Run wires dependencies, registers Huma endpoints, and serves HTTP until ctx is canceled.
 func Run(ctx context.Context, slogger *slog.Logger) error {
-	registry, err := notify.NewRegistry(plugins.All()...)
+	httpClient, err := httpclient.NewFromEnv()
+	if err != nil {
+		return fmt.Errorf("create http client: %w", err)
+	}
+
+	registry, err := notify.NewRegistry(plugins.All(httpClient)...)
 	if err != nil {
 		return fmt.Errorf("register plugins: %w", err)
 	}
