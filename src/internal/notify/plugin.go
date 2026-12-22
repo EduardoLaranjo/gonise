@@ -52,12 +52,20 @@ func (e *ValidationError) Error() string {
 	return "validation failed"
 }
 
+// Attachment represents an uploaded file forwarded with a notification.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
 // Message is a normalized notification payload delivered to a Target.
 type Message struct {
-	Title  string
-	Body   string
-	Type   string
-	Format string
+	Title       string
+	Body        string
+	Type        string
+	Format      string
+	Attachments []Attachment
 }
 
 // Target is one parsed notify URL, ready to deliver messages.

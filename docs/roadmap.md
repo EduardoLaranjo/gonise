@@ -14,8 +14,6 @@ and Apprise differential coverage.
   with bounded parallelism and deterministic result ordering.
 - **Retry with backoff:** Retry transient upstream failures (`5xx` and `429`) with
   context-aware exponential backoff and jitter.
-- **Attachments / `multipart/form-data`:** Accept file attachments and forward them
-  to plugins that support attachments.
 
 ## Future Notification Services (One Isolated PR Each)
 

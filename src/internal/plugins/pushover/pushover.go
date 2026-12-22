@@ -1,12 +1,15 @@
 package pushover
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -22,20 +25,21 @@ const (
 	DefaultEndpoint = "https://api.pushover.net/1/messages.json"
 
 	// Pushover's limits; longer text is cut rather than rejected.
-	titleMax   = 250
-	messageMax = 1024
+	titleMax           = 250
+	messageMax         = 1024
+	maxAttachmentBytes = 5 << 20
 )
 
-var keyPattern = regexp.MustCompile(`^[A-Za-z0-9]{30}$`)
-
-// Apprise's priority names. Emergency (2) needs retry and expire, which gonise
-// does not support yet.
-var priorities = map[string]int{
-	"low":      -2,
-	"moderate": -1,
-	"normal":   0,
-	"high":     1,
-}
+var (
+	keyPattern   = regexp.MustCompile(`^[A-Za-z0-9]{30}$`)
+	quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
+	priorities   = map[string]int{
+		"low":      -2,
+		"moderate": -1,
+		"normal":   0,
+		"high":     1,
+	}
+)
 
 // Option configures a Pushover Plugin.
 type Option func(*Plugin)
@@ -193,16 +197,69 @@ func (t *target) Send(ctx context.Context, m notify.Message) error {
 		form.Set("url_title", t.linkText)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.p.endpoint, strings.NewReader(form.Encode()))
+	if len(m.Attachments) == 0 {
+		return t.post(ctx, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	}
+
+	for _, att := range m.Attachments {
+		if len(att.Data) > maxAttachmentBytes {
+			return fmt.Errorf("pushover: attachment exceeds %d bytes", maxAttachmentBytes)
+		}
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+
+		for key, vals := range form {
+			for _, v := range vals {
+				if err := mw.WriteField(key, v); err != nil {
+					return fmt.Errorf("pushover multipart field: %w", err)
+				}
+			}
+		}
+
+		filename := att.Filename
+		if filename == "" {
+			filename = "attachment"
+		}
+		contentType := att.ContentType
+		if contentType == "" {
+			contentType = http.DetectContentType(att.Data)
+		}
+
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="attachment"; filename="%s"`, quoteEscaper.Replace(filename)))
+		header.Set("Content-Type", contentType)
+
+		part, err := mw.CreatePart(header)
+		if err != nil {
+			return fmt.Errorf("pushover attachment part: %w", err)
+		}
+		if _, err := part.Write(att.Data); err != nil {
+			return fmt.Errorf("pushover attachment write: %w", err)
+		}
+		if err := mw.Close(); err != nil {
+			return fmt.Errorf("pushover multipart close: %w", err)
+		}
+
+		if err := t.post(ctx, mw.FormDataContentType(), bytes.NewReader(buf.Bytes())); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (t *target) post(ctx context.Context, contentType string, body io.Reader) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.p.endpoint, body)
 	if err != nil {
 		return err
 	}
 
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := t.p.client.Do(req)
 	if err != nil {
-		// The error text includes the endpoint, never the form with the credentials.
+		// The error text includes the endpoint, never the payload with credentials.
 		return fmt.Errorf("pushover request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -212,14 +269,14 @@ func (t *target) Send(ctx context.Context, m notify.Message) error {
 		return nil
 	}
 
-	var body struct {
+	var reply struct {
 		Errors []string `json:"errors"`
 	}
 
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&reply)
 
-	if len(body.Errors) > 0 {
-		return fmt.Errorf("pushover: %s: %s", resp.Status, strings.Join(body.Errors, "; "))
+	if len(reply.Errors) > 0 {
+		return fmt.Errorf("pushover: %s: %s", resp.Status, strings.Join(reply.Errors, "; "))
 	}
 
 	return fmt.Errorf("pushover: %s", resp.Status)

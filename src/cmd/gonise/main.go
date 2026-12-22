@@ -22,7 +22,7 @@ import (
 const (
 	apiTitle        = "Apprise API"
 	apiVersion      = "2.4.0"
-	maxRequestBytes = 1 << 20
+	maxRequestBytes = 10 << 20
 )
 
 func main() {
@@ -86,6 +86,8 @@ func Run(ctx context.Context, slogger *slog.Logger) error {
 	api := httpserver.NewAPI(router, apiTitle, apiVersion)
 	httpserver.RegisterStatus(api, httpserver.StatusOptions{
 		StatelessEnabled: true,
+		MaxAttachments:   notify.MaxAttachments,
+		AttachSize:       notify.MaxAttachmentBytes >> 20,
 	})
 	notify.RegisterHandlers(api, notifyService, slogger)
 

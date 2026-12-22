@@ -28,6 +28,10 @@ Send a JSON body:
 - `type`: `info` (default), `success`, `warning`, or `failure`.
 - `format`: optional; `text`, `markdown`, or `html`.
 
+Attachments can be uploaded via `multipart/form-data` using `attach`, `attachment`,
+or `attachments` file fields (up to 5 files, max 5 MiB each, 10 MiB total request
+size). Pushover forwards image attachments via its multipart `attachment` field.
+
 Responses are JSON. `200` means every URL was delivered, `400` a bad request,
 `424` that at least one delivery failed. Error responses include an `error` field
 and name URLs strictly by position (`url 0`), never by content, because URLs carry

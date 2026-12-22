@@ -1,13 +1,16 @@
 package notify_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"testing"
@@ -184,6 +187,91 @@ func TestSendNotificationHandler(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "fallback", gotHost)
 		})
+
+		t.Run("acceptsMultipartWithAttachments", func(t *testing.T) {
+			var got notify.Message
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return stubTarget{sendFn: func(_ context.Context, msg notify.Message) error {
+						got = msg
+						return nil
+					}}, nil
+				},
+			}
+
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			require.NoError(t, mw.WriteField("urls", "stub://a"))
+			require.NoError(t, mw.WriteField("title", "Snapshot"))
+			require.NoError(t, mw.WriteField("body", "Motion detected"))
+			require.NoError(t, mw.WriteField("type", "warning"))
+
+			h1 := make(textproto.MIMEHeader)
+			h1.Set("Content-Disposition", `form-data; name="attach"; filename="../../camera/snap.png"`)
+			h1.Set("Content-Type", "image/png")
+			p1, err := mw.CreatePart(h1)
+			require.NoError(t, err)
+			_, err = p1.Write([]byte("\x89PNG\r\n\x1a\nfake-png-bytes"))
+			require.NoError(t, err)
+
+			p2, err := mw.CreateFormFile("attachment", "log.txt")
+			require.NoError(t, err)
+			_, err = io.WriteString(p2, "plain text log")
+			require.NoError(t, err)
+
+			require.NoError(t, mw.Close())
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "Snapshot", got.Title)
+			assert.Equal(t, "Motion detected", got.Body)
+			assert.Equal(t, notify.TypeWarning, got.Type)
+			require.Len(t, got.Attachments, 2)
+
+			assert.Equal(t, "snap.png", got.Attachments[0].Filename)
+			assert.Equal(t, "image/png", got.Attachments[0].ContentType)
+			assert.Equal(t, []byte("\x89PNG\r\n\x1a\nfake-png-bytes"), got.Attachments[0].Data)
+
+			assert.Equal(t, "log.txt", got.Attachments[1].Filename)
+			assert.Contains(t, got.Attachments[1].ContentType, "text/plain")
+			assert.Equal(t, []byte("plain text log"), got.Attachments[1].Data)
+		})
+
+		t.Run("openAPIDocumentsMultipartFormData", func(t *testing.T) {
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) { return nil, nil },
+			}
+
+			router := newTestRouter(t, nil, plugin)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/openapi.json", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var spec struct {
+				Paths map[string]struct {
+					Post struct {
+						RequestBody struct {
+							Content map[string]any `json:"content"`
+						} `json:"requestBody"`
+					} `json:"post"`
+				} `json:"paths"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &spec))
+			content := spec.Paths["/notify"].Post.RequestBody.Content
+			assert.Contains(t, content, "application/json")
+			assert.Contains(t, content, "multipart/form-data")
+		})
 	})
 
 	t.Run("unhappyPath", func(t *testing.T) {
@@ -264,6 +352,68 @@ func TestSendNotificationHandler(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			assert.Equal(t, http.StatusNotFound, rec.Code)
+		})
+
+		t.Run("multipartErrorsReturn400WithoutCredentials", func(t *testing.T) {
+			const secret = "super-secret-token-value"
+			plugin := &stubPlugin{
+				name:    "Stub",
+				schemes: []string{"stub"},
+				parseFn: func(_ *url.URL) (notify.Target, error) {
+					return stubTarget{sendFn: func(_ context.Context, _ notify.Message) error { return nil }}, nil
+				},
+			}
+			router := newTestRouter(t, nil, plugin)
+
+			t.Run("missingBoundary", func(t *testing.T) {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", strings.NewReader("stub://"+secret))
+				req.Header.Set("Content-Type", "multipart/form-data")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.NotContains(t, rec.Body.String(), secret)
+			})
+
+			t.Run("emptyAttachment", func(t *testing.T) {
+				var buf bytes.Buffer
+				mw := multipart.NewWriter(&buf)
+				require.NoError(t, mw.WriteField("urls", "stub://"+secret+"@host"))
+				require.NoError(t, mw.WriteField("body", "hello"))
+				_, err := mw.CreateFormFile("attach", "empty.png")
+				require.NoError(t, err)
+				require.NoError(t, mw.Close())
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", &buf)
+				req.Header.Set("Content-Type", mw.FormDataContentType())
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.NotContains(t, rec.Body.String(), secret)
+			})
+
+			t.Run("tooManyAttachments", func(t *testing.T) {
+				var buf bytes.Buffer
+				mw := multipart.NewWriter(&buf)
+				require.NoError(t, mw.WriteField("urls", "stub://"+secret+"@host"))
+				require.NoError(t, mw.WriteField("body", "hello"))
+				for range notify.MaxAttachments + 1 {
+					p, err := mw.CreateFormFile("attach", "file.txt")
+					require.NoError(t, err)
+					_, err = io.WriteString(p, "x")
+					require.NoError(t, err)
+				}
+				require.NoError(t, mw.Close())
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", &buf)
+				req.Header.Set("Content-Type", mw.FormDataContentType())
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.NotContains(t, rec.Body.String(), secret)
+			})
 		})
 	})
 }

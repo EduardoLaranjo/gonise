@@ -12,11 +12,12 @@ const logTimeFormat = "2006-01-02 15:04:05,000"
 
 // NotifyInput holds the validated inputs for sending a stateless notification.
 type NotifyInput struct {
-	URLs   []string
-	Title  string
-	Body   string
-	Type   string
-	Format string
+	URLs        []string
+	Title       string
+	Body        string
+	Type        string
+	Format      string
+	Attachments []Attachment
 }
 
 // NotifyResult reports delivery outcomes and safe log entries.
@@ -104,10 +105,11 @@ func (s *Service) Notify(ctx context.Context, input NotifyInput) (NotifyResult, 
 	}
 
 	msg := Message{
-		Title:  input.Title,
-		Body:   input.Body,
-		Type:   msgType,
-		Format: msgFormat,
+		Title:       input.Title,
+		Body:        input.Body,
+		Type:        msgType,
+		Format:      msgFormat,
+		Attachments: input.Attachments,
 	}
 
 	result := NotifyResult{
