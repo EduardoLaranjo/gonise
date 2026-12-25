@@ -4,9 +4,12 @@ package main_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"sort"
@@ -25,6 +28,13 @@ const (
 	testToken2 = "9876543210ZyXwVuTsRqPoNmLkJiHg"
 )
 
+type recordedFile struct {
+	Field       string `json:"field"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+	Size        int64  `json:"size"`
+}
+
 type recordedRequest struct {
 	Method  string              `json:"method"`
 	Host    string              `json:"host"`
@@ -33,6 +43,7 @@ type recordedRequest struct {
 	Headers map[string][]string `json:"headers,omitempty"`
 	RawBody string              `json:"raw_body"`
 	Form    url.Values          `json:"form,omitempty"`
+	Files   []recordedFile      `json:"files,omitempty"`
 }
 
 type testEnv struct {
@@ -193,6 +204,92 @@ func (e *testEnv) sendAndCapture(t *testing.T, endpoint string, payload any) (in
 	e.clearRequests(t)
 	status, body := e.postJSON(t, endpoint, payload)
 	return status, body, e.getRequests(t)
+}
+
+func (e *testEnv) sendFormAndCapture(t *testing.T, endpoint string, form url.Values) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody), e.getRequests(t)
+}
+
+func (e *testEnv) sendWithHeadersAndCapture(t *testing.T, endpoint string, payload any, headers map[string]string) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+
+	var bodyBytes []byte
+	if payload != nil {
+		var err error
+		bodyBytes, err = json.Marshal(payload)
+		require.NoError(t, err)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	require.NoError(t, err)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody), e.getRequests(t)
+}
+
+func (e *testEnv) sendMultipartAndCapture(t *testing.T, endpoint string, fields map[string]string, filename, contentType string, data []byte) (int, string, []recordedRequest) {
+	t.Helper()
+
+	e.clearRequests(t)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		require.NoError(t, mw.WriteField(k, v))
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="attach"; filename="`+filename+`"`)
+	h.Set("Content-Type", contentType)
+	part, err := mw.CreatePart(h)
+	require.NoError(t, err)
+	_, err = part.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, &buf)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := e.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp.StatusCode, string(respBody), e.getRequests(t)
 }
 
 func assertNoSecrets(t *testing.T, text string) {
@@ -408,6 +505,87 @@ func TestAppriseDifferentialNotify(t *testing.T) {
 				assert.Equal(t, aByCred[key].Form.Get("title"), pByCred[key].Form.Get("title"))
 				assert.Equal(t, aByCred[key].Form.Get("message"), pByCred[key].Form.Get("message"))
 			}
+		})
+
+		t.Run("formURLEncodedPayload", func(t *testing.T) {
+			form := url.Values{
+				"urls":  {url1},
+				"title": {"Form Notification"},
+				"body":  {"delivered via form-urlencoded"},
+				"type":  {"info"},
+			}
+
+			goniseStatus, _, goniseReqs := env.sendFormAndCapture(t, env.goniseURL+"/notify", form)
+			appriseStatus, _, appriseReqs := env.sendFormAndCapture(t, env.appriseURL+"/notify", form)
+
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			require.Len(t, goniseReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			assert.Equal(t, appriseReqs[0].Form.Get("token"), goniseReqs[0].Form.Get("token"))
+			assert.Equal(t, appriseReqs[0].Form.Get("user"), goniseReqs[0].Form.Get("user"))
+			assert.Equal(t, appriseReqs[0].Form.Get("title"), goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, appriseReqs[0].Form.Get("message"), goniseReqs[0].Form.Get("message"))
+		})
+
+		t.Run("appriseHeadersAndQueryParameters", func(t *testing.T) {
+			payload := map[string]string{
+				"urls": url1,
+				"body": "header and query delivery",
+			}
+			headers := map[string]string{
+				"X-Apprise-Title":     "Header Title",
+				"X-Apprise-Type":      "success",
+				"X-Apprise-Log-Level": "debug",
+			}
+
+			goniseStatus, goniseBody, goniseReqs := env.sendWithHeadersAndCapture(t, env.goniseURL+"/notify?title=QueryTitle", payload, headers)
+			appriseStatus, _, appriseReqs := env.sendWithHeadersAndCapture(t, env.appriseURL+"/notify?title=QueryTitle", payload, headers)
+
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			assertNoSecrets(t, goniseBody)
+			require.Len(t, goniseReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			assert.Equal(t, appriseReqs[0].Form.Get("token"), goniseReqs[0].Form.Get("token"))
+			assert.Equal(t, appriseReqs[0].Form.Get("user"), goniseReqs[0].Form.Get("user"))
+			assert.Equal(t, appriseReqs[0].Form.Get("title"), goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, "Header Title", goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, appriseReqs[0].Form.Get("message"), goniseReqs[0].Form.Get("message"))
+		})
+
+		t.Run("multipartAttachmentUpload", func(t *testing.T) {
+			// Minimal valid 1x1 transparent PNG.
+			pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+			require.NoError(t, err)
+
+			fields := map[string]string{
+				"urls":  url1,
+				"title": "Camera Snapshot",
+				"body":  "Motion detected",
+				"type":  "info",
+			}
+
+			goniseStatus, _, goniseReqs := env.sendMultipartAndCapture(t, env.goniseURL+"/notify", fields, "pixel.png", "image/png", pngBytes)
+			appriseStatus, _, appriseReqs := env.sendMultipartAndCapture(t, env.appriseURL+"/notify", fields, "pixel.png", "image/png", pngBytes)
+
+			assert.Equal(t, http.StatusOK, goniseStatus)
+			assert.Equal(t, appriseStatus, goniseStatus)
+			require.Len(t, goniseReqs, 1)
+			require.Len(t, appriseReqs, 1)
+
+			assert.Equal(t, appriseReqs[0].Form.Get("token"), goniseReqs[0].Form.Get("token"))
+			assert.Equal(t, appriseReqs[0].Form.Get("user"), goniseReqs[0].Form.Get("user"))
+			assert.Equal(t, appriseReqs[0].Form.Get("title"), goniseReqs[0].Form.Get("title"))
+			assert.Equal(t, appriseReqs[0].Form.Get("message"), goniseReqs[0].Form.Get("message"))
+			require.Len(t, goniseReqs[0].Files, 1)
+			require.Len(t, appriseReqs[0].Files, 1)
+			assert.Equal(t, "attachment", goniseReqs[0].Files[0].Field)
+			assert.Equal(t, appriseReqs[0].Files[0].Field, goniseReqs[0].Files[0].Field)
+			assert.Equal(t, int64(len(pngBytes)), goniseReqs[0].Files[0].Size)
+			assert.Equal(t, appriseReqs[0].Files[0].Size, goniseReqs[0].Files[0].Size)
 		})
 	})
 

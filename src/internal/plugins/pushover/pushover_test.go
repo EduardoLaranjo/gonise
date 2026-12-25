@@ -1,20 +1,27 @@
 package pushover_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpclient"
 	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
 	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 	"github.com/EduardoLaranjo/gonise/src/internal/plugins/plugintest"
@@ -31,13 +38,16 @@ var testURL = "pover://" + testUser + "@" + testToken
 func fakePushover(t *testing.T, status int, reply string) (*httptest.Server, *[]url.Values) {
 	t.Helper()
 
+	var mu sync.Mutex
 	var got []url.Values
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
 		require.NoError(t, r.ParseForm())
+		mu.Lock()
 		got = append(got, r.PostForm)
+		mu.Unlock()
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, reply)
 	}))
@@ -129,6 +139,104 @@ func TestPushoverNotify(t *testing.T) {
 			}
 		})
 
+		t.Run("retriesTransient503AndSucceeds", func(t *testing.T) {
+			var attempts atomic.Int32
+			var gotForm url.Values
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, r.ParseForm())
+				gotForm = r.PostForm
+				if attempts.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"status":0,"errors":["temporary outage"]}`)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"status":1}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			client := httpclient.New(
+				httpclient.WithBaseTransport(srv.Client().Transport),
+				httpclient.WithMaxRetries(2),
+				httpclient.WithBackoff(time.Millisecond, 5*time.Millisecond),
+			)
+			router := newTestRouter(t, pushover.WithEndpoint(srv.URL), pushover.WithHTTPClient(client))
+
+			rec := postNotify(t, router, docoBody(t, testURL, "Retry", "recovered", "info"))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, int32(2), attempts.Load())
+			assert.Equal(t, testToken, gotForm.Get("token"))
+			assert.Equal(t, "recovered", gotForm.Get("message"))
+		})
+
+		t.Run("multipartAttachmentDelivery", func(t *testing.T) {
+			type capturedPart struct {
+				form        url.Values
+				filename    string
+				contentType string
+				data        []byte
+			}
+
+			var captured []capturedPart
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.True(t, strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data"))
+				require.NoError(t, r.ParseMultipartForm(10<<20))
+
+				file, fh, err := r.FormFile("attachment")
+				require.NoError(t, err)
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				require.NoError(t, err)
+
+				captured = append(captured, capturedPart{
+					form:        r.MultipartForm.Value,
+					filename:    fh.Filename,
+					contentType: fh.Header.Get("Content-Type"),
+					data:        data,
+				})
+
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"status":1}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			router := newTestRouter(t, pushover.WithEndpoint(srv.URL))
+
+			var reqBuf bytes.Buffer
+			mw := multipart.NewWriter(&reqBuf)
+			require.NoError(t, mw.WriteField("urls", testURL))
+			require.NoError(t, mw.WriteField("title", "Doorbell"))
+			require.NoError(t, mw.WriteField("body", "Visitor at front door"))
+
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", `form-data; name="attach"; filename="door.png"`)
+			h.Set("Content-Type", "image/png")
+			p, err := mw.CreatePart(h)
+			require.NoError(t, err)
+			pngBytes := []byte("\x89PNG\r\n\x1a\nimage-data")
+			_, err = p.Write(pngBytes)
+			require.NoError(t, err)
+			require.NoError(t, mw.Close())
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/notify", &reqBuf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Len(t, captured, 1)
+
+			assert.Equal(t, testToken, captured[0].form.Get("token"))
+			assert.Equal(t, testUser, captured[0].form.Get("user"))
+			assert.Equal(t, "Doorbell", captured[0].form.Get("title"))
+			assert.Equal(t, "Visitor at front door", captured[0].form.Get("message"))
+			assert.Equal(t, "door.png", captured[0].filename)
+			assert.Equal(t, "image/png", captured[0].contentType)
+			assert.Equal(t, pngBytes, captured[0].data)
+		})
+
 		t.Run("optionsAndSeveralURLs", func(t *testing.T) {
 			srv, got := fakePushover(t, http.StatusOK, `{"status":1}`)
 			router := newTestRouter(t, pushover.WithEndpoint(srv.URL))
@@ -141,20 +249,29 @@ func TestPushoverNotify(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Len(t, *got, 2)
 
-			form := (*got)[0]
-			assert.Equal(t, "phone,laptop", form.Get("device"))
-			assert.Equal(t, "1", form.Get("priority"))
-			assert.Equal(t, "siren", form.Get("sound"))
-			assert.Equal(t, "https://example.com", form.Get("url"))
-			assert.Equal(t, "Open", form.Get("url_title"))
-			assert.Equal(t, 250, utf8.RuneCountInString(form.Get("title")))
-			assert.True(t, strings.HasSuffix(form.Get("title"), "…"))
-			assert.Equal(t, 1024, utf8.RuneCountInString(form.Get("message")))
-			assert.True(t, strings.HasSuffix(form.Get("message"), "…"))
+			var withOptions, plain url.Values
+			for _, f := range *got {
+				if f.Has("device") {
+					withOptions = f
+				} else {
+					plain = f
+				}
+			}
+			require.NotNil(t, withOptions)
+			require.NotNil(t, plain)
 
-			second := (*got)[1]
-			assert.False(t, second.Has("device"))
-			assert.False(t, second.Has("priority"))
+			assert.Equal(t, "phone,laptop", withOptions.Get("device"))
+			assert.Equal(t, "1", withOptions.Get("priority"))
+			assert.Equal(t, "siren", withOptions.Get("sound"))
+			assert.Equal(t, "https://example.com", withOptions.Get("url"))
+			assert.Equal(t, "Open", withOptions.Get("url_title"))
+			assert.Equal(t, 250, utf8.RuneCountInString(withOptions.Get("title")))
+			assert.True(t, strings.HasSuffix(withOptions.Get("title"), "…"))
+			assert.Equal(t, 1024, utf8.RuneCountInString(withOptions.Get("message")))
+			assert.True(t, strings.HasSuffix(withOptions.Get("message"), "…"))
+
+			assert.False(t, plain.Has("device"))
+			assert.False(t, plain.Has("priority"))
 		})
 
 		t.Run("priorityValues", func(t *testing.T) {
@@ -234,6 +351,30 @@ func TestPushoverNotify(t *testing.T) {
 			}
 
 			assert.Empty(t, *got)
+		})
+
+		t.Run("oversizedAttachmentFailsWithoutCredentials", func(t *testing.T) {
+			srv, _ := fakePushover(t, http.StatusOK, `{"status":1}`)
+			p := pushover.New(pushover.WithEndpoint(srv.URL))
+			u, err := url.Parse(testURL)
+			require.NoError(t, err)
+
+			target, err := p.Parse(u)
+			require.NoError(t, err)
+
+			err = target.Send(t.Context(), notify.Message{
+				Body: "too big",
+				Attachments: []notify.Attachment{
+					{
+						Filename:    "huge.png",
+						ContentType: "image/png",
+						Data:        make([]byte, (5<<20)+1),
+					},
+				},
+			})
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), testToken)
+			assert.NotContains(t, err.Error(), testUser)
 		})
 	})
 }

@@ -131,10 +131,14 @@ func TestRecorderAndControlAPI(t *testing.T) {
 			assert.Equal(t, http.StatusOK, resp1.StatusCode)
 			assert.JSONEq(t, `{"status":1}`, string(body1))
 
-			// 2. multipart/form-data over TLS
+			// 2. multipart/form-data over TLS (with file upload)
 			var mpBuf bytes.Buffer
 			mpWriter := multipart.NewWriter(&mpBuf)
 			require.NoError(t, mpWriter.WriteField("message", "from-multipart"))
+			part, err := mpWriter.CreateFormFile("attachment", "snap.png")
+			require.NoError(t, err)
+			_, err = part.Write([]byte("png-payload"))
+			require.NoError(t, err)
 			require.NoError(t, mpWriter.Close())
 
 			req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpsSrv.URL+"/1/messages.json", &mpBuf)
@@ -166,6 +170,10 @@ func TestRecorderAndControlAPI(t *testing.T) {
 			assert.Equal(t, "hello", got[0].Form.Get("message"))
 
 			assert.Equal(t, "from-multipart", got[1].Form.Get("message"))
+			require.Len(t, got[1].Files, 1)
+			assert.Equal(t, "attachment", got[1].Files[0].Field)
+			assert.Equal(t, "snap.png", got[1].Files[0].Filename)
+			assert.Equal(t, int64(len("png-payload")), got[1].Files[0].Size)
 
 			// Clear recorded requests
 			delReq, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, ctrlSrv.URL+"/_requests", nil)

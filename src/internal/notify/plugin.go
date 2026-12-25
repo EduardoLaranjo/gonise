@@ -25,6 +25,16 @@ const (
 	FormatHTML     = "html"
 )
 
+// Response log levels matching Apprise's X-Apprise-Log-Level values.
+const (
+	LogLevelTrace    = "trace"
+	LogLevelDebug    = "debug"
+	LogLevelInfo     = "info"
+	LogLevelWarning  = "warning"
+	LogLevelError    = "error"
+	LogLevelCritical = "critical"
+)
+
 // ErrDeliveryFailed indicates that one or more targets failed to deliver.
 var ErrDeliveryFailed = errors.New("one or more notifications could not be sent")
 
@@ -52,12 +62,20 @@ func (e *ValidationError) Error() string {
 	return "validation failed"
 }
 
+// Attachment represents an uploaded file forwarded with a notification.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
 // Message is a normalized notification payload delivered to a Target.
 type Message struct {
-	Title  string
-	Body   string
-	Type   string
-	Format string
+	Title       string
+	Body        string
+	Type        string
+	Format      string
+	Attachments []Attachment
 }
 
 // Target is one parsed notify URL, ready to deliver messages.
