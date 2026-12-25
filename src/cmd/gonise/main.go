@@ -32,12 +32,7 @@ func main() {
 	defer stop()
 
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		cfg, err := httpserver.LoadConfig()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		if err := httpserver.Healthcheck(ctx, cfg.Addr()); err != nil {
+		if err := httpserver.HealthcheckFromEnv(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -105,5 +100,10 @@ func Run(ctx context.Context, slogger *slog.Logger) error {
 	})
 	notify.RegisterHandlers(api, notifyService, slogger)
 
-	return httpserver.Run(ctx, router, slogger)
+	srv, err := httpserver.NewFromEnv(router, slogger)
+	if err != nil {
+		return err
+	}
+
+	return srv.Run(ctx)
 }

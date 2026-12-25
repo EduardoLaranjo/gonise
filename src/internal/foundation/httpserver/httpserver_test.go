@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -105,6 +106,50 @@ func TestConfigAddr(t *testing.T) {
 	})
 }
 
+func TestServerNew(t *testing.T) {
+	t.Run("happyPath", func(t *testing.T) {
+		t.Run("newFromConfigAndGracefulShutdown", func(t *testing.T) {
+			router := chi.NewMux()
+			api := httpserver.NewAPI(router, "gonise", "test")
+			httpserver.RegisterStatus(api, httpserver.StatusOptions{StatelessEnabled: true})
+
+			srv := httpserver.New(httpserver.Config{
+				ListenAddr:      "127.0.0.1:0",
+				ShutdownTimeout: time.Second,
+			}, router, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			assert.Equal(t, "127.0.0.1:0", srv.Addr())
+
+			ctx, cancel := context.WithCancel(t.Context())
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- srv.Run(ctx)
+			}()
+
+			time.Sleep(25 * time.Millisecond)
+			cancel()
+
+			require.NoError(t, <-errCh)
+		})
+
+		t.Run("newFromEnv", func(t *testing.T) {
+			t.Setenv("GONISE_LISTEN", "127.0.0.1:8123")
+
+			srv, err := httpserver.NewFromEnv(http.NewServeMux(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			require.NoError(t, err)
+			assert.Equal(t, "127.0.0.1:8123", srv.Addr())
+		})
+	})
+
+	t.Run("unhappyPath", func(t *testing.T) {
+		t.Run("invalidEnvConfig", func(t *testing.T) {
+			t.Setenv("HTTP_READ_TIMEOUT", "not-a-duration")
+
+			_, err := httpserver.NewFromEnv(http.NewServeMux(), nil)
+			require.Error(t, err)
+		})
+	})
+}
+
 func TestHealthcheck(t *testing.T) {
 	t.Run("happyPath", func(t *testing.T) {
 		t.Run("healthyServer", func(t *testing.T) {
@@ -121,11 +166,34 @@ func TestHealthcheck(t *testing.T) {
 			err = httpserver.Healthcheck(t.Context(), u.Host)
 			require.NoError(t, err)
 		})
+
+		t.Run("fromEnv", func(t *testing.T) {
+			router := chi.NewMux()
+			api := httpserver.NewAPI(router, "gonise", "test")
+			httpserver.RegisterStatus(api, httpserver.StatusOptions{StatelessEnabled: true})
+
+			srv := httptest.NewServer(router)
+			t.Cleanup(srv.Close)
+
+			u, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			t.Setenv("GONISE_LISTEN", u.Host)
+
+			err = httpserver.HealthcheckFromEnv(t.Context())
+			require.NoError(t, err)
+		})
 	})
 
 	t.Run("unhappyPath", func(t *testing.T) {
 		t.Run("invalidAddress", func(t *testing.T) {
 			err := httpserver.Healthcheck(t.Context(), "not-a-host-port")
+			require.Error(t, err)
+		})
+
+		t.Run("invalidEnvConfig", func(t *testing.T) {
+			t.Setenv("HTTP_SHUTDOWN_TIMEOUT", "bad")
+
+			err := httpserver.HealthcheckFromEnv(t.Context())
 			require.Error(t, err)
 		})
 
