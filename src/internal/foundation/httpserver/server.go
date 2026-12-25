@@ -44,20 +44,26 @@ func (c Config) Addr() string {
 	return net.JoinHostPort("", port)
 }
 
-// NewFromEnv loads HTTP server configuration from environment variables,
-// starts serving handler, and gracefully shuts down when ctx is done.
-func NewFromEnv(ctx context.Context, handler http.Handler, logger *slog.Logger) error {
-	var cfg Config
-	if err := envconfig.Process("", &cfg); err != nil {
-		return fmt.Errorf("load http server config: %w", err)
-	}
-
-	return New(ctx, cfg, handler, logger)
+// Server wraps an HTTP server with configured timeouts and graceful shutdown.
+type Server struct {
+	cfg     Config
+	handler http.Handler
+	logger  *slog.Logger
 }
 
-// New starts serving handler with cfg, blocks until ctx is done,
-// and performs a graceful shutdown.
-func New(ctx context.Context, cfg Config, handler http.Handler, logger *slog.Logger) error {
+// NewFromEnv loads HTTP server configuration from environment variables and
+// constructs a Server.
+func NewFromEnv(handler http.Handler, logger *slog.Logger) (*Server, error) {
+	var cfg Config
+	if err := envconfig.Process("", &cfg); err != nil {
+		return nil, fmt.Errorf("load http server config: %w", err)
+	}
+
+	return New(cfg, handler, logger), nil
+}
+
+// New constructs a Server from cfg, applying safe defaults for zero-valued fields.
+func New(cfg Config, handler http.Handler, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -77,25 +83,35 @@ func New(ctx context.Context, cfg Config, handler http.Handler, logger *slog.Log
 		cfg.IdleTimeout = defaultIdleTimeout
 	}
 
-	ln, err := net.Listen("tcp", cfg.Addr())
+	return &Server{
+		cfg:     cfg,
+		handler: handler,
+		logger:  logger,
+	}
+}
+
+// Start listens on the configured address, serves HTTP requests until ctx is done,
+// and performs a graceful shutdown.
+func (s *Server) Start(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.cfg.Addr())
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 
 	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
-		ReadTimeout:       cfg.ReadTimeout,
+		Handler:           s.handler,
+		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
+		ReadTimeout:       s.cfg.ReadTimeout,
 		// Senders answer only after delivering, which can take a few retries' worth.
-		WriteTimeout: cfg.WriteTimeout,
-		IdleTimeout:  cfg.IdleTimeout,
+		WriteTimeout: s.cfg.WriteTimeout,
+		IdleTimeout:  s.cfg.IdleTimeout,
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
 	go func() {
-		logger.Info("listening", "addr", ln.Addr().String())
+		s.logger.Info("listening", "addr", ln.Addr().String())
 		err := server.Serve(ln)
 		if errors.Is(err, http.ErrServerClosed) {
 			return
@@ -112,8 +128,8 @@ func New(ctx context.Context, cfg Config, handler http.Handler, logger *slog.Log
 		return cause
 	}
 
-	logger.Info("shutting down http server")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	s.logger.Info("shutting down http server")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 	defer shutdownCancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {

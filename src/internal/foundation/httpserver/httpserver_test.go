@@ -113,13 +113,15 @@ func TestServerNew(t *testing.T) {
 			api := httpserver.NewAPI(router, "gonise", "test")
 			httpserver.RegisterStatus(api, httpserver.StatusOptions{StatelessEnabled: true})
 
+			srv := httpserver.New(httpserver.Config{
+				ListenAddr:      "127.0.0.1:0",
+				ShutdownTimeout: time.Second,
+			}, router, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
 			ctx, cancel := context.WithCancel(t.Context())
 			errCh := make(chan error, 1)
 			go func() {
-				errCh <- httpserver.New(ctx, httpserver.Config{
-					ListenAddr:      "127.0.0.1:0",
-					ShutdownTimeout: time.Second,
-				}, router, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				errCh <- srv.Start(ctx)
 			}()
 
 			time.Sleep(25 * time.Millisecond)
@@ -131,10 +133,13 @@ func TestServerNew(t *testing.T) {
 		t.Run("newFromEnv", func(t *testing.T) {
 			t.Setenv("GONISE_LISTEN", "127.0.0.1:0")
 
+			srv, err := httpserver.NewFromEnv(http.NewServeMux(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			require.NoError(t, err)
+
 			ctx, cancel := context.WithCancel(t.Context())
 			errCh := make(chan error, 1)
 			go func() {
-				errCh <- httpserver.NewFromEnv(ctx, http.NewServeMux(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+				errCh <- srv.Start(ctx)
 			}()
 
 			time.Sleep(25 * time.Millisecond)
@@ -148,7 +153,7 @@ func TestServerNew(t *testing.T) {
 		t.Run("invalidEnvConfig", func(t *testing.T) {
 			t.Setenv("HTTP_READ_TIMEOUT", "not-a-duration")
 
-			err := httpserver.NewFromEnv(t.Context(), http.NewServeMux(), nil)
+			_, err := httpserver.NewFromEnv(http.NewServeMux(), nil)
 			require.Error(t, err)
 		})
 	})

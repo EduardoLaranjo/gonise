@@ -100,5 +100,10 @@ func Run(ctx context.Context, slogger *slog.Logger) error {
 	})
 	notify.RegisterHandlers(api, notifyService, slogger)
 
-	return httpserver.NewFromEnv(ctx, router, slogger)
+	srv, err := httpserver.NewFromEnv(router, slogger)
+	if err != nil {
+		return err
+	}
+
+	return srv.Start(ctx)
 }
