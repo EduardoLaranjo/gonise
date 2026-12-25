@@ -44,29 +44,26 @@ func (c Config) Addr() string {
 	return net.JoinHostPort("", port)
 }
 
-// LoadConfig loads HTTP server configuration from environment variables.
-func LoadConfig() (Config, error) {
+// Server wraps an HTTP server with configured timeouts and graceful shutdown.
+type Server struct {
+	cfg     Config
+	handler http.Handler
+	logger  *slog.Logger
+}
+
+// NewFromEnv loads HTTP server configuration from environment variables and
+// constructs a Server.
+func NewFromEnv(handler http.Handler, logger *slog.Logger) (*Server, error) {
 	var cfg Config
 	if err := envconfig.Process("", &cfg); err != nil {
-		return Config{}, fmt.Errorf("load http server config: %w", err)
-	}
-	return cfg, nil
-}
-
-// Run loads server configuration from environment variables, starts serving
-// handler, and gracefully shuts down when ctx is canceled.
-func Run(ctx context.Context, handler http.Handler, logger *slog.Logger) error {
-	cfg, err := LoadConfig()
-	if err != nil {
-		return err
+		return nil, fmt.Errorf("load http server config: %w", err)
 	}
 
-	return RunWithConfig(ctx, cfg, handler, logger)
+	return New(cfg, handler, logger), nil
 }
 
-// RunWithConfig starts serving handler with cfg, blocks until ctx is done,
-// and then performs a graceful shutdown.
-func RunWithConfig(ctx context.Context, cfg Config, handler http.Handler, logger *slog.Logger) error {
+// New constructs a Server from cfg, applying safe defaults for zero-valued fields.
+func New(cfg Config, handler http.Handler, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -86,70 +83,58 @@ func RunWithConfig(ctx context.Context, cfg Config, handler http.Handler, logger
 		cfg.IdleTimeout = defaultIdleTimeout
 	}
 
-	ln, err := net.Listen("tcp", cfg.Addr())
+	return &Server{
+		cfg:     cfg,
+		handler: handler,
+		logger:  logger,
+	}
+}
+
+// Start listens on the configured address, serves HTTP requests until ctx is done,
+// and performs a graceful shutdown.
+func (s *Server) Start(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.cfg.Addr())
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 
 	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
-		ReadTimeout:       cfg.ReadTimeout,
+		Handler:           s.handler,
+		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
+		ReadTimeout:       s.cfg.ReadTimeout,
 		// Senders answer only after delivering, which can take a few retries' worth.
-		WriteTimeout: cfg.WriteTimeout,
-		IdleTimeout:  cfg.IdleTimeout,
+		WriteTimeout: s.cfg.WriteTimeout,
+		IdleTimeout:  s.cfg.IdleTimeout,
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
 	go func() {
-		logger.Info("listening", "addr", ln.Addr().String())
-		if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		s.logger.Info("listening", "addr", ln.Addr().String())
+		err := server.Serve(ln)
+		if errors.Is(err, http.ErrServerClosed) {
+			return
+		}
+		if err != nil {
 			cancel(fmt.Errorf("serve http: %w", err))
 		}
 	}()
 
 	<-ctx.Done()
 
-	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		return err
+	cause := context.Cause(ctx)
+	if !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) && cause != nil {
+		return cause
 	}
 
-	logger.Info("shutting down http server")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	s.logger.Info("shutting down http server")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 	defer shutdownCancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		_ = server.Close()
 		return fmt.Errorf("shutdown http server: %w", err)
-	}
-
-	return nil
-}
-
-// Healthcheck calls GET /status on the local server bound to listenAddr.
-// Used by the binary's healthcheck subcommand in scratch containers without curl.
-func Healthcheck(ctx context.Context, listenAddr string) error {
-	_, port, err := net.SplitHostPort(listenAddr)
-	if err != nil {
-		return fmt.Errorf("invalid listen address %q: %w", listenAddr, err)
-	}
-
-	client := &http.Client{Timeout: 3 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/status", nil)
-	if err != nil {
-		return err
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
 	}
 
 	return nil
