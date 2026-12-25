@@ -11,9 +11,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpclient"
 	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 )
 
@@ -68,7 +68,7 @@ type Plugin struct {
 func New(opts ...Option) *Plugin {
 	p := &Plugin{
 		endpoint: DefaultEndpoint,
-		client:   &http.Client{Timeout: 10 * time.Second},
+		client:   httpclient.New(),
 	}
 	for _, opt := range opts {
 		if opt != nil {

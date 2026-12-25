@@ -8,13 +8,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpclient"
 	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
 	"github.com/EduardoLaranjo/gonise/src/internal/notify"
 	"github.com/EduardoLaranjo/gonise/src/internal/plugins/plugintest"
@@ -127,6 +130,38 @@ func TestPushoverNotify(t *testing.T) {
 			for _, key := range []string{"device", "priority", "sound", "url", "url_title"} {
 				assert.False(t, form.Has(key), "unexpected key %s", key)
 			}
+		})
+
+		t.Run("retriesTransient503AndSucceeds", func(t *testing.T) {
+			var attempts atomic.Int32
+			var gotForm url.Values
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, r.ParseForm())
+				gotForm = r.PostForm
+				if attempts.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"status":0,"errors":["temporary outage"]}`)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"status":1}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			client := httpclient.New(
+				httpclient.WithBaseTransport(srv.Client().Transport),
+				httpclient.WithMaxRetries(2),
+				httpclient.WithBackoff(time.Millisecond, 5*time.Millisecond),
+			)
+			router := newTestRouter(t, pushover.WithEndpoint(srv.URL), pushover.WithHTTPClient(client))
+
+			rec := postNotify(t, router, docoBody(t, testURL, "Retry", "recovered", "info"))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, int32(2), attempts.Load())
+			assert.Equal(t, testToken, gotForm.Get("token"))
+			assert.Equal(t, "recovered", gotForm.Get("message"))
 		})
 
 		t.Run("optionsAndSeveralURLs", func(t *testing.T) {

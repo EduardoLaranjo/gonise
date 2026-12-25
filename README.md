@@ -48,6 +48,10 @@ pover://USER_KEY@APP_TOKEN[/DEVICE...][?priority=&sound=&url=&url_title=]
 - `PORT`: listen port, default `8000`.
 - `GONISE_LISTEN`: full listen address (overrides `PORT`), e.g. `:8000`.
 - `APPRISE_STATELESS_URLS`: default notify URLs used when `urls` is omitted from `POST /notify`.
+- `HTTP_CLIENT_TIMEOUT`: outbound notification request timeout (including retries), default `15s`.
+- `HTTP_MAX_RETRIES`: retry attempts for transient upstream `5xx`/`429`/network failures, default `3`.
+- `HTTP_RETRY_BASE_DELAY`: initial exponential backoff delay, default `200ms`.
+- `HTTP_RETRY_MAX_DELAY`: maximum backoff / `Retry-After` cap, default `2s`.
 - `LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`.
 - `LOG_FORMAT`: `json` (default) or `text`.
 
