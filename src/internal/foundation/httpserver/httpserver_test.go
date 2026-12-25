@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/EduardoLaranjo/pover/src/internal/foundation/httpserver"
+	"github.com/EduardoLaranjo/gonise/src/internal/foundation/httpserver"
 )
 
 type stubChecker struct {
@@ -31,7 +31,7 @@ func TestStatusHandler(t *testing.T) {
 	t.Run("happyPath", func(t *testing.T) {
 		t.Run("statelessHealthy", func(t *testing.T) {
 			router := chi.NewMux()
-			api := httpserver.NewAPI(router, "pover", "test")
+			api := httpserver.NewAPI(router, "gonise", "test")
 			httpserver.RegisterStatus(api, httpserver.StatusOptions{
 				StatelessEnabled: true,
 			})
@@ -55,7 +55,7 @@ func TestStatusHandler(t *testing.T) {
 	t.Run("unhappyPath", func(t *testing.T) {
 		t.Run("checkerFailureReturns417WithErrorField", func(t *testing.T) {
 			router := chi.NewMux()
-			api := httpserver.NewAPI(router, "pover", "test")
+			api := httpserver.NewAPI(router, "gonise", "test")
 			httpserver.RegisterStatus(api, httpserver.StatusOptions{
 				StatelessEnabled: true,
 				Checker:          stubChecker{err: errors.New("CONFIG_PERMISSION_ISSUE")},
@@ -74,7 +74,7 @@ func TestStatusHandler(t *testing.T) {
 
 		t.Run("degradedReturns417", func(t *testing.T) {
 			router := chi.NewMux()
-			api := httpserver.NewAPI(router, "pover", "test")
+			api := httpserver.NewAPI(router, "gonise", "test")
 			httpserver.RegisterStatus(api, httpserver.StatusOptions{})
 
 			rec := httptest.NewRecorder()
@@ -109,7 +109,7 @@ func TestHealthcheck(t *testing.T) {
 	t.Run("happyPath", func(t *testing.T) {
 		t.Run("healthyServer", func(t *testing.T) {
 			router := chi.NewMux()
-			api := httpserver.NewAPI(router, "pover", "test")
+			api := httpserver.NewAPI(router, "gonise", "test")
 			httpserver.RegisterStatus(api, httpserver.StatusOptions{StatelessEnabled: true})
 
 			srv := httptest.NewServer(router)
